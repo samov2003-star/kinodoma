@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+android {
+    namespace 'ru.kinodoma'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ru.kinodoma'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+    buildFeatures { buildConfig true }
+    flavorDimensions 'v'
+    productFlavors {
+        watch {                      // for the pensioner: watching only
+            dimension 'v'
+            applicationId 'ru.kinodoma'
+            resValue 'string', 'app_name', 'Кино дома'
+            buildConfigField 'boolean', 'DOWNLOADS', 'false'
+        }
+        full {                       // with downloads to the phone
+            dimension 'v'
+            applicationId 'ru.kinodoma.full'
+            resValue 'string', 'app_name', 'Кино дома +'
+            buildConfigField 'boolean', 'DOWNLOADS', 'true'
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.debug }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+chaquopy {
+    defaultConfig {
+        version '3.11'
+        buildPython 'C:/Users/Admin/AppData/Local/Programs/Python/Python312/python.exe'
+        pip { install 'yt-dlp'; install 'certifi' }
+        extractPackages 'web'
+        pyc { src false }
+    }
+    sourceSets { main { srcDir "$buildDir/pysrc" } }
+}
+// the Python app is copied from D:\VideoDownloader (only what the phone needs)
+tasks.register('copyPy', Sync) {
+    from(rootProject.projectDir.parentFile) {
+        include '*.py', 'providers/*.py'
+        exclude 'sniffer.py', 'launch.pyw'
+    }
+    from(rootProject.projectDir.parentFile) { include 'm.html', 'static/**', 'ru_titles.json'; into 'web' }
+    from('src/main/pyextra')
+    into "$buildDir/pysrc"
+}
+preBuild.dependsOn 'copyPy'
+tasks.matching { it.name.contains('PythonSources') || it.name.contains('Python') && it.name.startsWith('merge') }.configureEach { dependsOn 'copyPy' }

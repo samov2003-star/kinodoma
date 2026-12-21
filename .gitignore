@@ -1,0 +1,19 @@
+# personal data and caches (never published)
+history.json
+settings.json
+find_cache.json
+log.txt
+*.log
+.window-profile/
+__pycache__/
+*.pyc
+# build output
+pc/build/
+pc/dist/
+pc/stage/
+android/out/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
