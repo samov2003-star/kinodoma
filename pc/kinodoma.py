@@ -78,11 +78,14 @@ def first_start():
     mark = DATA / "shortcut_done"
     if mark.exists() or os.environ.get("KD_NOWINDOW"):
         return
-    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\\Кино дома.lnk');"
-          f"$s.TargetPath='{EXE}';$s.WorkingDirectory='{EXE.parent}';$s.IconLocation='{EXE},0';$s.Save()")
-    try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=0x08000000, timeout=30)
-        mark.write_text("1")
+    ps = ("$d=[Environment]::GetFolderPath('Desktop');$s=(New-Object -ComObject WScript.Shell).CreateShortcut($d+'\\KinoDoma.lnk');"
+          f"$s.TargetPath='{EXE}';$s.WorkingDirectory='{EXE.parent}';$s.IconLocation='{EXE},0';$s.Save();"
+          "Move-Item -Force ($d+'\\KinoDoma.lnk') ($d+'\\Кино дома.lnk')")   # WScript cannot save a Russian name
+    try:                                            # -EncodedCommand: the Russian name reaches PowerShell intact
+        enc = __import__("base64").b64encode(ps.encode("utf-16-le")).decode()
+        r = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", enc], creationflags=0x08000000, timeout=30)
+        if r.returncode == 0:
+            mark.write_text("1")
     except Exception:
         pass
 
