@@ -119,7 +119,8 @@ BUILD = code_stamp()                         # code changed on disk after start 
 
 def restart_soon():
     if FROZEN:                                          # the exe starts itself again once this copy is gone
-        subprocess.Popen([os.environ["VD_EXE"], "--restart"], creationflags=0x08000008)
+        os.chdir(DATA)                                  # not the program folder: the new copy replaces it
+        subprocess.Popen([os.environ["VD_EXE"], "--restart"], cwd=str(DATA), creationflags=0x08000008)
         threading.Thread(target=lambda: (time.sleep(0.4), os._exit(0)), daemon=True).start()
         return
     pyw = Path(sys.executable).with_name("pythonw.exe")

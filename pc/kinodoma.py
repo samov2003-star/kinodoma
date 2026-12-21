@@ -43,11 +43,22 @@ def ver(d):
 def pick_app():
     """Switch in a downloaded update; use it unless the exe itself carries a newer program."""
     new, cur = DATA / "app_new", DATA / "app"
+    os.chdir(DATA)                                  # a folder we are in cannot be replaced
     if (new / "server.py").exists():
-        shutil.rmtree(cur, ignore_errors=True)
-        new.rename(cur)
-    if (cur / "server.py").exists() and ver(cur) >= ver(BUNDLED):
-        return cur
+        for _ in range(40):                         # the old copy may still be closing
+            try:
+                if cur.exists():
+                    shutil.rmtree(cur)
+                new.rename(cur)
+                break
+            except OSError:
+                time.sleep(0.5)
+    for d in (cur, new):                            # could not switch: run the update from where it is
+        try:
+            if (d / "server.py").exists() and ver(d) >= ver(BUNDLED):
+                return d
+        except Exception:
+            pass
     return BUNDLED
 
 
