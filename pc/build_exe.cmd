@@ -8,7 +8,8 @@ for %%f in (..\*.py) do if /i not "%%~nxf"=="sniffer.py" copy /y "%%f" stage\app
 copy /y ..\providers\*.py stage\app\providers\ >nul
 copy /y ..\index.html stage\app\ >nul
 copy /y ..\m.html stage\app\ >nul
-copy /y ..\ru_titles.json stage\app\ >nul
+copy /y ..\ru_titles.json stage\app\ >nul
+copy /y ..\ours_*.json stage\app\ >nul
 copy /y ..\version.txt stage\app\ >nul
 copy /y ..\update.json stage\app\ >nul
 copy /y ..\icon.ico stage\app\ >nul

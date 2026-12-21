@@ -35,10 +35,17 @@ public class MainActivity extends Activity {
         + "b{font:700 30px monospace;letter-spacing:.2em;background:linear-gradient(135deg,#ff3dce,#8b5cff 55%,#4062ff);"
         + "-webkit-background-clip:text;color:transparent;margin-bottom:26px}"
         + "i{width:42px;height:42px;border:4px solid rgba(160,130,255,.3);border-top-color:#ff3dce;border-radius:50%;"
-        + "animation:s .8s linear infinite;margin-bottom:22px}@keyframes s{to{transform:rotate(360deg)}}</style></head>"
-        + "<body><b>КИНО ДОМА</b><i></i><div id=m>Запускаю…</div><script>var n=0;function p(){n++;"
-        + "if(n==8)document.getElementById('m').textContent='Первый запуск — подготовка, это до минуты';"
-        + "fetch('/api/settings').then(function(r){if(r.ok)location.replace('/');else setTimeout(p,700)})"
+        + "animation:s .8s linear infinite;margin-bottom:22px}@keyframes s{to{transform:rotate(360deg)}}"
+        + "button{margin-top:26px;font:700 18px system-ui;color:#fff;background:linear-gradient(135deg,#ff3dce,#8b5cff);"
+        + "border:0;border-radius:14px;padding:16px 26px}</style></head>"
+        + "<body><b>КИНО ДОМА</b><i id=s></i><div id=m>Запускаю…</div><script>var n=0,m=document.getElementById('m');"
+        + "function stop(t){document.getElementById('s').style.display='none';m.innerHTML=t+"
+        + "'<br><button onclick=\\'Android.restart()\\'>Перезапустить</button>'}"
+        + "function p(){n++;var e=window.Android&&Android.startError();"
+        + "if(e)return stop('Не запустилось: '+e.replace(/</g,'&lt;'));"
+        + "if(n==8)m.textContent='Первый запуск — подготовка, это до минуты';"
+        + "if(n==90)return stop('Запуск идёт слишком долго.');"
+        + "fetch('/api/settings',{cache:'no-store'}).then(function(r){if(r.ok)location.replace('/');else setTimeout(p,700)})"
         + ".catch(function(){setTimeout(p,700)})}p()</script></body></html>";
 
     @Override
@@ -92,8 +99,10 @@ public class MainActivity extends Activity {
                         + android.text.Html.escapeHtml(String.valueOf(e)) + "</body>", "text/html", "utf-8", null));
             }
         }).start();
-        if (b == null) web.loadDataWithBaseURL(HOME, LOADING, "text/html", "utf-8", null);
-        else web.restoreState(b);
+        String was = null;
+        if (b != null && web.restoreState(b) != null) was = web.getUrl();
+        if (was == null || !was.startsWith(HOME))            // fresh start, or the loading page (it cannot be restored)
+            web.loadDataWithBaseURL(HOME, LOADING, "text/html", "utf-8", null);
     }
 
     @Override
@@ -196,6 +205,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openUrl(String u) {
             runOnUiThread(() -> openExternal(u));
+        }
+
+        @JavascriptInterface
+        public String startError() {
+            try {
+                return Python.getInstance().getModule("android_main").get("error").toString();
+            } catch (Throwable e) {
+                return "";
+            }
         }
 
         @JavascriptInterface

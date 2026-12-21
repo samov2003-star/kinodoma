@@ -1137,6 +1137,9 @@ class H(BaseHTTPRequestHandler):
             else:
                 self._json(finder.find_film(q.get("title", ""), num("year"), q.get("orig"), num("runtime"),
                                             no_cam=SETTINGS.get("no_cam", True)))
+        elif u.path == "/api/videosearch":
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            self._json(finder.video_search(q.get("q", ""), q.get("cat") == "series", SETTINGS.get("no_cam", True)))
         elif u.path == "/api/movie":
             q = parse_qs(u.query)
             hint = json.loads(q.get("hint", ["{}"])[0] or "{}")

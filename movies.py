@@ -312,6 +312,18 @@ try:
 except Exception:
     RU = {}
 _ru_lock = threading.Lock()
+# made in the USSR / Russia (Wikidata "country of origin" P495, or Russian original language P364) -> 1, else 0
+CC_FILE = RU_FILE.with_name("ru_country.json")
+try:
+    CC = json.loads(CC_FILE.read_text(encoding="utf-8"))
+except Exception:
+    CC = {}
+OURS = {"Q15180", "Q159", "Q2184", "Q34266"}      # USSR, Russia, RSFSR, Russian Empire
+
+
+def _claim_ids(ent, prop):
+    return [((c.get("mainsnak", {}).get("datavalue") or {}).get("value") or {}).get("id")
+            for c in ent.get("claims", {}).get(prop, [])]
 
 
 def _wd_gz(params, timeout=8):
@@ -345,7 +357,7 @@ _ru_miss = {}
 def ru_titles(imdb_ids, timeout=8):
     """{imdb: russian title} — "" when Wikidata has no Russian label. Unknown ids are looked up in batches."""
     now = time.time()
-    need = [i for i in dict.fromkeys(imdb_ids) if i and i.startswith("tt") and not RU.get(i)
+    need = [i for i in dict.fromkeys(imdb_ids) if i and i.startswith("tt") and (not RU.get(i) or i not in CC)
             and now - _ru_miss.get(i, 0) > 86400]
     t0 = time.time()
     for k in range(0, len(need), 20):
@@ -362,9 +374,12 @@ def ru_titles(imdb_ids, timeout=8):
                             "languages": "ru"}, timeout)
                 for e in (r.get("entities") or {}).values():
                     label = ((e.get("labels") or {}).get("ru") or {}).get("value", "")
-                    for imdb in [_claim_str(e, "P345")]:
-                        if imdb in chunk and label:
+                    imdb = _claim_str(e, "P345")
+                    if imdb in chunk:
+                        if label:
                             found[imdb] = label
+                        made = set(_claim_ids(e, "P495"))
+                        CC[imdb] = int(bool(OURS & made) if made else "Q7737" in _claim_ids(e, "P364"))
             with _ru_lock:
                 RU.update(found)
                 for i in chunk:
@@ -379,6 +394,9 @@ def ru_titles(imdb_ids, timeout=8):
                 tmp = RU_FILE.with_suffix(".tmp")
                 tmp.write_text(json.dumps(RU, ensure_ascii=False), encoding="utf-8")
                 tmp.replace(RU_FILE)
+                tmp = CC_FILE.with_suffix(".tmp")
+                tmp.write_text(json.dumps(CC), encoding="utf-8")
+                tmp.replace(CC_FILE)
             except Exception:
                 pass
     return {i: RU.get(i, "") for i in imdb_ids}
@@ -389,6 +407,8 @@ def add_russian(items):
     ru = ru_titles([x.get("imdb") or x.get("id") for x in items])
     for x in items:
         r = ru.get(x.get("imdb") or x.get("id"))
+        c = CC.get(x.get("imdb") or x.get("id"))
+        x["ours"] = None if c is None else bool(c)    # made in the USSR/Russia (None: not known yet)
         if r and r != x.get("russian"):
             x["name"] = x.get("name") or x.get("russian")
             x["russian"] = r

@@ -417,3 +417,33 @@ def find_episode(title, season, ep, orig=None, runtime=None, anime=False, no_cam
     out = _verify([x for x in good if x["score"] >= 15])[:14]
     _store(key, out)
     return _pick(out, no_cam)
+
+
+def video_search(q, series=False, no_cam=True):
+    """Plain search on the video sites by what was typed: for videos the film catalogs do not know.
+    Keeps long videos whose title has (almost) all the words of the query, most watched first."""
+    words = [w for w in norm(q).split() if len(w) > 2]
+    key = f"vs:{norm(q)}:{series}"
+    with _lock:
+        hit = _cache.get(key)
+    if hit and time.time() - hit[0] < (DISK_TTL if hit[1] else TTL):
+        return hit[1]
+    found = _search([q, q + (" сериал" if series else " фильм")], ya_n=2)
+    out, seen = [], set()
+    for x in found:
+        d = x.get("duration") or 0
+        if d and d < (15 if series else 40) * 60:
+            continue
+        t = " " + norm(x["title"]) + " "
+        hit = sum(w in t for w in words)
+        if words and hit < max(1, len(words) - 1):          # one word may be missing or spelt differently
+            continue
+        cam = bool(CAM.search(x["title"]))
+        if (no_cam and cam) or x["url"] in seen:
+            continue
+        seen.add(x["url"])
+        out.append(dict(x, score=round(hit * 10 + min(x.get("views") or 0, 10 ** 7) / 10 ** 6, 1), cam=cam))
+    out.sort(key=lambda x: -x["score"])
+    out = out[:15]
+    _store(key, out)
+    return out

@@ -219,6 +219,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
   <section id="t-player" class="on">
     <div class="seg cats" id="cats"><button data-c="film" class="on">Фильмы</button><button data-c="series">Сериалы</button>
       <button data-c="anime">Аниме</button><button data-c="manga">Манга</button></div>
+    <div class="seg cats" id="orig" style="margin-left:10px"><button data-o="">Все</button><button data-o="ru">Наши</button><button data-o="en">Зарубежные</button></div>
     <div id="shelf" class="card rel" style="display:none"></div>
     <div id="pEmpty" class="card empty">
       <div style="font-size:34px" id="eIc">▶</div>
@@ -389,15 +390,41 @@ async function suggest(v){
   if(!sgItems.length&&!isUrl(v))for(const c of ['film','series','anime','manga']){if(c===CAT)continue;   // not here: look in the other sections
     let x=[];try{x=await api('/api/suggest?cat='+c+'&q='+encodeURIComponent(v))}catch(e){}
     if(my!==sgSeq)return;x=clean(x);if(x.length){sgItems=x.map(a=>({...a,cat:a.cat||c}));other=c;break}}
-  if(!sgItems.length){dd.innerHTML='<div class="ddmsg">Ничего не нашлось. Попробуйте другое написание (или английское название). Ссылку можно вставить сюда же.</div>';return}
-  dd.innerHTML=(other?`<div class="ddmsg">Нашлось в разделе «${{film:'Фильмы',series:'Сериалы',anime:'Аниме',manga:'Манга'}[other]}»</div>`:'')+sgItems.map((a,i)=>`<div class="sg" data-i="${i}">
+  const total=sgItems.length;sgItems=sgItems.filter(fo);
+  const lw=x=>String(x||'').toLowerCase().replace(/ё/g,'е'),qw=lw(v).split(/[^a-zа-я0-9]+/).filter(w=>w.length>2);
+  const exact=sgItems.some(a=>qw.every(w=>lw((a.russian||'')+' '+(a.name||'')).includes(w)));
+  const vids=!isUrl(v)&&(CAT==='film'||CAT==='series'),auto=vids&&!exact&&qw.length>=2;
+  const vsBtn=vids&&!auto?`<div class="ddmsg"><button onclick="event.stopPropagation();vidSearch()">🔎 Искать «${esc(v)}» прямо на видеосайтах</button></div>`:'';
+  if(!sgItems.length&&!auto){dd.innerHTML=`<div class="ddmsg">${total?`Среди ${ORIG==='ru'?'наших':'зарубежных'} не нашлось — выберите «Все».`:'Ничего не нашлось. Попробуйте другое написание (или английское название). Ссылку можно вставить сюда же.'}</div>`+vsBtn+'<div id="vsr"></div>';return}
+  dd.innerHTML=(auto?'<div id="vsr"></div>':'')+(other?`<div class="ddmsg">Нашлось в разделе «${{film:'Фильмы',series:'Сериалы',anime:'Аниме',manga:'Манга'}[other]}»</div>`:'')+sgItems.map((a,i)=>`<div class="sg" data-i="${i}">
     <img src="${esc(a.thumb||'')}" referrerpolicy="${rp(a.thumb||'')}" onerror="this.style.visibility='hidden'">
     <div style="min-width:0"><div class="t">${esc(a.russian)}</div>
     <div class="o">${esc(a.name&&a.name!==a.russian?a.name:'')}</div>
     <div class="m">${a.adult?'<b style="color:var(--acc)">18+</b> · ':''}<b>${a.year||'—'}</b> · ${esc(a.kind)}${a.status?' · '+esc(ST[a.status]||a.status):''}${a.episodes?' · '+a.episodes+' эп.':''}${a.score?' · ★ '+a.score:''}</div>
-    <div class="m">${sgMeta(a)}</div></div></div>`).join('');
+    <div class="m">${sgMeta(a)}</div></div></div>`).join('')+vsBtn+(auto?'':'<div id="vsr"></div>');
   dd.querySelectorAll('.sg').forEach(el=>{el.onmouseenter=()=>{sgOn=+el.dataset.i;markSg()};el.onclick=()=>pickSg(+el.dataset.i)});
+  if(auto)vidSearch(true);
 }
+/* plain search on the video sites, for videos the catalogs do not know (titles given by the uploader) */
+let VS=[];
+const ytThumb=u=>{const m=/(?:v=|youtu\.be\/)([\w-]{11})/.exec(u||'');return m?`https://i.ytimg.com/vi/${m[1]}/mqdefault.jpg`:''};
+const shortT=t=>{t=String(t||'').split(/\s+[|•]\s+|\s*—?\s*Видео от\s/)[0].trim();return t.length>80?t.slice(0,78)+'…':t};
+async function vidSearch(top){const v=q.value.trim(),my=sgSeq;const el=$('#vsr');if(!el||v.length<2)return;
+  dd.querySelectorAll('.ddmsg button').forEach(b=>b.closest('.ddmsg').remove());
+  el.innerHTML='<div class="ddmsg"><div class="spin"></div>Ищу на YouTube, VK, Rutube…</div>';
+  let r=[];try{r=await api(`/api/videosearch?q=${encodeURIComponent(v)}&cat=${CAT}`)}catch(e){}
+  if(my!==sgSeq||!$('#vsr'))return;VS=Array.isArray(r)?r:[];
+  el.innerHTML=VS.length?'<div class="ddmsg"><b>Видео на сайтах</b></div>'+VS.slice(0,top?5:15).map((x,i)=>`<div class="sg" data-v="${i}">
+    <img src="${esc(ytThumb(x.url))}" onerror="this.style.visibility='hidden'" style="width:92px;height:52px">
+    <div style="min-width:0"><div class="t">${esc(shortT(x.title))}</div><div class="m"><b>${esc(x.site)}</b>${x.duration?' · '+dur(x.duration):''}</div></div></div>`).join('')
+    +(top&&sgItems.length?'<div class="ddmsg"><b>Похожие фильмы в каталоге</b></div>':'')
+    :(top?'':'<div class="ddmsg">На видеосайтах тоже не нашлось.</div>');
+  el.querySelectorAll('[data-v]').forEach(d=>d.onclick=e=>{e.stopPropagation();dd.classList.remove('open');playRaw(VS[+d.dataset.v])})}
+function playRaw(x,startAt){const t=shortT(x.title);
+  saveProgress();mSave();M=null;showTab('player');view('video');setMode(false);
+  if(hls){hls.destroy();hls=null} v.pause();v.removeAttribute('src');v.load();
+  P={link:true,meta:{id:'v:'+x.url,russian:t,cat:'film',kind:'Видео',poster:ytThumb(x.url)},ep:null,found:[x],fi:0,part:0};
+  renderInfo(P.meta);$('#rel').innerHTML='';document.title=t;vmsg('Открываю видео…',true);playVariant(0,startAt||0)}
 function sgMeta(a){
   if(a.cat==='manga')return esc((a.genres||[]).join(', '))+(a.director?' · автор <b>'+esc(a.director)+'</b>':'')+(SIMPLE?(a.has_ru||a.src==='lib'?' · на русском':''):' · '+(a.src==='lib'?'MangaLib, рус.':'MangaDex'+(a.has_ru?', есть рус.':'')));
   if(a.cat==='film'||a.cat==='series')return a.stars&&(!SIMPLE||/[а-яё]/i.test(a.stars))?'в ролях: '+esc(a.stars):'';
@@ -416,7 +443,15 @@ const CATS={
   manga:{ph:'Название манги, манхвы или маньхуа',ic:'📖',t:'Найдите мангу в поиске сверху',
     s:'Главы берутся из MangaLib (русские переводы) и MangaDex (много языков). Читать можно лентой или по странице, место чтения запоминается.<br>Главы можно скачать: каждая сохранится файлом .cbz, его открывает любая читалка комиксов.'}};
 let CAT='film';                     // the app always starts on «Фильмы»
-function setCat(c,quiet){CAT=c;localStorage.setItem('cat',c);
+let ORIG=localStorage.getItem('orig')||'';
+const hasOrig=()=>CAT==='film'||CAT==='series';
+/* «Наши» = made in the USSR/Russia (server: Wikidata country); «Зарубежные» = the rest */
+const fo=a=>!ORIG||!hasOrig()||(ORIG==='ru'?a.ours===true:a.ours!==true);
+function showOrig(){$('#orig').style.display=hasOrig()?'':'none';
+  document.querySelectorAll('#orig button').forEach(x=>x.classList.toggle('on',x.dataset.o===ORIG))}
+document.querySelectorAll('#orig button').forEach(b=>b.onclick=e=>{e.stopPropagation();ORIG=b.dataset.o;localStorage.setItem('orig',ORIG);showOrig();
+  if(q.value.trim().length>1&&!isUrl(q.value)){dd.classList.add('open');suggest(q.value.trim())}if(F.items&&F.items.length)fShow()});
+function setCat(c,quiet){CAT=c;localStorage.setItem('cat',c);showOrig();
   document.querySelectorAll('#cats button').forEach(b=>b.classList.toggle('on',b.dataset.c===c));
   q.placeholder=CATS[c].ph;$('#eIc').textContent=CATS[c].ic;$('#eT').textContent=CATS[c].t;$('#eS').innerHTML=CATS[c].s;sgItems=[];
   if(!quiet&&q.value.trim().length>1&&!isUrl(q.value)){dd.innerHTML='<div class="ddmsg"><div class="spin"></div>Ищу…</div>';dd.classList.add('open');suggest(q.value.trim())}
@@ -424,7 +459,8 @@ function setCat(c,quiet){CAT=c;localStorage.setItem('cat',c);
 const curCat=()=>M?'manga':(P&&P.meta&&P.meta.id?(P.meta.cat||'anime'):null);
 document.querySelectorAll('#cats button').forEach(b=>b.onclick=e=>{e.stopPropagation();const c=b.dataset.c;
   const cur=curCat();setCat(c);if(cur&&cur!==c)goHome();else if(!cur)view('empty')});
-function openAny(a){const c=a.cat||'anime';if(c!==CAT)setCat(c,true);
+function openAny(a){const c=a.cat||'anime';
+  if(String(a.id||'').startsWith('v:'))return playRaw({url:a.page||String(a.id).slice(2),title:a.russian,site:''},a.d&&a.t>a.d*0.97?0:a.t);if(c!==CAT)setCat(c,true);
   if(c==='manga')return openManga(a);if(c==='film'||c==='series')return openMovie(a);return openTitle(a)}
 
 /* ---------- player ---------- */
@@ -900,8 +936,8 @@ function mDlAll(){if(!M||!M.chs.length)return;
 
 /* ---------- «Новинки» ---------- */
 const FL={anime:[['ongoing','Онгоинги'],['popular','Популярные'],['new','Новинки'],['top','Лучшие']],
-  series:[['ongoing','Выходят сейчас'],['popular','Популярные'],['new','Новые'],['top','Лучшие по рейтингу']],
-  film:[['popular','Популярные сейчас'],['new','Новые (за год)']],
+  series:[['ongoing','Выходят сейчас'],['popular','Популярные'],['new','Новые'],['top','Лучшие по рейтингу'],['ours','Наши сериалы']],
+  film:[['popular','Популярные сейчас'],['new','Новые (за год)'],['ours','Наша классика']],
   manga:[['ongoing','Выходят'],['popular','Популярные'],['new','Свежие главы'],['top','Лучшие']]};
 let F={loaded:false,cat:'anime',list:'ongoing',items:[],timer:null};
 function fSetCat(c){F.cat=c;F.list=FL[c][0][0];document.querySelectorAll('#fCat button').forEach(b=>b.classList.toggle('on',b.dataset.c===c));fLists();fLoad()}
@@ -920,7 +956,7 @@ $('#fSort').onchange=fShow;$('#fFilter').oninput=fShow;
 function fShow(){
   const f=$('#fFilter').value.trim().toLowerCase(),s=$('#fSort').value;
   const num=x=>x==null||x===''||+x===0?null:+x;
-  let xs=F.items.map((x,k)=>({...x,_k:k})).filter(x=>!f||[x.russian,x.name,x.director,(x.genres||[]).join(' '),x.studio,x.stars,x.kind,x.year].join(' ').toLowerCase().includes(f));
+  let xs=F.items.map((x,k)=>({...x,_k:k})).filter(x=>!ORIG||!(F.cat==='film'||F.cat==='series')||(ORIG==='ru'?x.ours===true:x.ours!==true)).filter(x=>!f||[x.russian,x.name,x.director,(x.genres||[]).join(' '),x.studio,x.stars,x.kind,x.year].join(' ').toLowerCase().includes(f));
   const cmp={pop:(a,b)=>(a.rank??a._k)-(b.rank??b._k),score:(a,b)=>(num(b.score)??-1)-(num(a.score)??-1),
     year:(a,b)=>(b.year||0)-(a.year||0),year_old:(a,b)=>(a.year||9999)-(b.year||9999),
     author:(a,b)=>(!a.director)-(!b.director)||String(a.director||'').localeCompare(String(b.director||''),'ru'),

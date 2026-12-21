@@ -27,6 +27,7 @@ button:active{transform:scale(.97)}
 .mute{color:var(--mute)}.dim{color:var(--dim)}.small{font-size:14px}
 .view{display:none;min-height:100vh;padding:calc(12px + var(--st)) 16px calc(24px + var(--sb))}
 .view.on{display:block}
+@media(min-width:1000px){#vHome,#vTitle,#vDl{padding-left:max(16px,calc(50% - 560px));padding-right:max(16px,calc(50% - 560px))}}   /* tablet landscape: no stretched buttons */
 .logo{font-family:var(--mono);letter-spacing:.22em;font-size:14px;color:var(--mute);padding:6px 2px 14px;display:flex;align-items:center;gap:10px}
 .logo b{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;font-size:20px;letter-spacing:.18em}
 .logo .sp{flex:1}
@@ -34,6 +35,10 @@ button:active{transform:scale(.97)}
 .cats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px}
 .cats button{padding:0 4px;font-size:16px;min-height:52px;background:var(--panel)}
 .cats button.on{background:var(--grad);border-color:transparent;color:#fff;font-weight:700}
+.orig{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:-6px 0 14px}
+.orig button{min-height:44px;font-size:15px;padding:0 4px;background:transparent}
+.orig button.on{border-color:var(--cy);color:var(--cy);font-weight:700}
+.vs{display:block;width:100%;margin:6px 0 4px;min-height:54px}
 .search{display:flex;align-items:center;background:var(--panel);border:1px solid var(--line2);border-radius:var(--r);padding:0 6px 0 16px;margin-bottom:18px}
 .search input::-webkit-search-cancel-button{display:none;-webkit-appearance:none}
 .search input{flex:1;min-width:0;background:transparent;border:0;outline:0;height:60px;font-size:19px}
@@ -127,6 +132,7 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
     <button data-c="film" class="on">Фильмы</button><button data-c="series">Сериалы</button>
     <button data-c="anime">Аниме</button><button data-c="manga">Манга</button>
   </div>
+  <div class="orig" id="orig"><button data-o="">Все</button><button data-o="ru">Наши</button><button data-o="en">Зарубежные</button></div>
   <label class="search"><input id="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Найти фильм"><button id="qx" onclick="clearQ()" style="display:none">✕</button></label>
   <div id="results" class="list"></div>
   <div id="rows"></div>
@@ -214,12 +220,22 @@ const CATN={film:'Фильмы',series:'Сериалы',anime:'Аниме',manga
 const PH={film:'Найти фильм',series:'Найти сериал',anime:'Найти аниме',manga:'Найти мангу'};
 const ROWS={film:[['popular','Популярное сейчас'],['new','Новые фильмы']],series:[['popular','Популярные'],['ongoing','Выходят сейчас']],
   anime:[['ongoing','Выходят сейчас'],['popular','Популярные']],manga:[['popular','Популярная'],['new','Свежие главы']]};
-let CAT='film';
+let CAT='film',ORIG=localStorage.getItem('orig')||'';
+const hasOrig=()=>CAT==='film'||CAT==='series';
+/* «Наши» = made in the USSR/Russia (server: Wikidata country); «Зарубежные» = the rest */
+const fo=a=>!ORIG||!hasOrig()||(ORIG==='ru'?a.ours===true:a.ours!==true);
+function showOrig(){$('#orig').style.display=hasOrig()?'':'none';
+  document.querySelectorAll('#orig button').forEach(x=>x.classList.toggle('on',x.dataset.o===ORIG))}
+document.querySelectorAll('#orig button').forEach(b=>b.onclick=()=>{ORIG=b.dataset.o;localStorage.setItem('orig',ORIG);showOrig();
+  if($('#q').value.trim().length>=2)doSearch();else loadHome()});
 document.querySelectorAll('#cats button').forEach(b=>b.onclick=()=>{CAT=b.dataset.c;clearQ();
   document.querySelectorAll('#cats button').forEach(x=>x.classList.toggle('on',x===b));$('#q').placeholder=PH[CAT];
-  loadHome()});
+  showOrig();loadHome()});
+showOrig();
 $('#q').addEventListener('focus',()=>setTimeout(()=>$('#q').select(),0));
 const FRESH={};
+/* «Наши» picked: the Soviet/Russian classics row goes first */
+const rowsFor=()=>!hasOrig()||ORIG==='en'?ROWS[CAT]:ORIG==='ru'?[['ours',CAT==='film'?'Наша классика':'Наши сериалы'],...ROWS[CAT]]:[...ROWS[CAT],['ours',CAT==='film'?'Наша классика':'Наши сериалы']];
 function cardHtml(a,i,list){const pct=a.d?Math.min(100,Math.round(a.t/a.d*100)):0;
   const sub=a._sub!=null?a._sub:[a.year,a.kind].filter(Boolean).join(' · ');
   return `<div class="card" data-l="${list}" data-i="${i}">${img(a.thumb||a.poster)}${a._pct?`<div class="pb"><i style="width:${pct}%"></i></div>`:''}
@@ -230,10 +246,11 @@ async function loadHome(){
   const cont=(H.titles||[]).filter(t=>t.russian&&(t.cat||'anime')===CAT).slice(0,20).map(t=>({...t,_pct:1,
     _sub:t.cat==='manga'?`глава ${t.n} · стр. ${t.t}`:(t.se?(()=>{const [a,b]=String(t.se).split('x');return (a>1?a+' сез. ':'')+b+' серия'})():t.n&&t.provider?t.n+' серия':dur(t.t)+(t.d?' из '+dur(t.d):''))}));
   const lists={c:cont};let html=cont.length?`<h3>${CAT==='manga'?'Продолжить чтение':'Продолжить'}</h3><div class="row">${cont.map((a,i)=>cardHtml(a,i,'c')).join('')}</div>`:'';
-  for(const [k,t] of ROWS[CAT]){const key=CAT+':'+k;const items=(FRESH[key]||[]).slice(0,30);lists[k]=items;
+  for(const [k,t] of rowsFor()){const key=CAT+':'+k;const all=FRESH[key]||[],items=all.filter(fo).slice(0,30);lists[k]=items;
+    if(all.length&&!items.length)continue;      // nothing of the picked origin in this row
     html+=`<h3>${t}</h3><div class="row" id="row-${k}">${items.length?items.map((a,i)=>cardHtml(a,i,k)).join(''):'<div class="dim small" style="padding:30px 4px"><span class="spin"></span>Загружаю…</div>'}</div>`}
   $('#rows').innerHTML=html;bindCards($('#rows'),lists);
-  for(const [k] of ROWS[CAT]){const key=CAT+':'+k;if(FRESH[key])continue;const c=CAT;
+  for(const [k] of rowsFor()){const key=CAT+':'+k;if(FRESH[key])continue;const c=CAT;
     api(`/api/fresh?cat=${c}&list=${k}`).then(r=>{if(r.items){FRESH[c+':'+k]=r.items.map(x=>({...x,cat:x.cat||c}));if(CAT===c&&STACK.length===1)loadHome()}
       else setTimeout(()=>{if(CAT===c&&STACK.length===1)loadHome()},6000)})}
 }
@@ -251,14 +268,22 @@ async function doSearch(){const q=$('#q').value.trim(),my=++sN;
   if(!items.length)for(const c of ['film','series','anime','manga']){if(c===CAT)continue;   // nothing here: look in the other sections
     const x=clean(await api(`/api/suggest?cat=${c}&q=${enc(q)}`));if(my!==sN)return;
     if(x.length){items=x.map(a=>({...a,cat:a.cat||c}));other=c;break}}
-  if(!items.length){$('#results').innerHTML='<div class="empty">Ничего не нашлось. Попробуйте написать название по-другому.</div>';return}
-  $('#results').innerHTML=(other?`<div class="empty" style="padding:4px 4px 12px;text-align:left">Нашлось в разделе «${CATN[other]}»:</div>`:'')+items.map((a,i)=>`<div class="it" data-i="${i}">${img(a.thumb||a.poster)}<div><div class="t">${esc(a.russian||a.name)}</div>
-    <div class="m">${esc([a.year,a.kind].filter(Boolean).join(' · '))}</div>${a.name&&a.name!==a.russian?`<div class="m">${esc(a.name)}</div>`:''}</div></div>`).join('');
+  const total=items.length;items=items.filter(fo);
+  const vsBtn=`<button class="vs" onclick="vidSearch()">🔎 Искать «${esc(q)}» прямо на видеосайтах</button>`;
+  if(!items.length){$('#results').innerHTML=`<div class="empty" style="padding:16px 4px">${total?`Среди ${ORIG==='ru'?'наших':'зарубежных'} не нашлось — выберите «Все».`:'В каталоге фильмов такого нет. Ищу прямо на видеосайтах…'}</div>`+(total?vsBtn:'')+'<div id="vsr"></div>';
+    if(!total&&CAT!=='manga'&&CAT!=='anime')vidSearch();return}
+  const lw=x=>String(x||'').toLowerCase().replace(/ё/g,'е'),qw=lw(q).split(/[^a-zа-я0-9]+/).filter(w=>w.length>2);
+  const exact=items.some(a=>qw.every(w=>lw((a.russian||'')+' '+(a.name||'')).includes(w)));   // a catalog title has all the words
+  const auto=!exact&&qw.length>=2&&(CAT==='film'||CAT==='series');
+  $('#results').innerHTML=(auto?'<div id="vsr"></div>':'')+(other?`<div class="empty" style="padding:4px 4px 12px;text-align:left">Нашлось в разделе «${CATN[other]}»:</div>`:'')+items.map((a,i)=>`<div class="it" data-i="${i}">${img(a.thumb||a.poster)}<div><div class="t">${esc(a.russian||a.name)}</div>
+    <div class="m">${esc([a.year,a.kind].filter(Boolean).join(' · '))}</div>${a.name&&a.name!==a.russian?`<div class="m">${esc(a.name)}</div>`:''}</div></div>`).join('')+(!auto&&(CAT==='film'||CAT==='series')?vsBtn+'<div id="vsr"></div>':'');
+  if(auto)vidSearch(true);
   $('#results').querySelectorAll('.it').forEach(el=>el.onclick=()=>openAny({...items[+el.dataset.i],cat:items[+el.dataset.i].cat||CAT}))}
 
 /* ---------- title card ---------- */
 let T=null;            // the open title
-function openAny(a){a={...a,cat:a.cat||CAT};if(a.cat==='manga')return openManga(a);openTitle(a)}
+function openAny(a){a={...a,cat:a.cat||CAT};
+  if(String(a.id||'').startsWith('v:'))return playRaw({url:a.page||String(a.id).slice(2),title:a.russian,site:''},a.d&&a.t>a.d*0.97?0:a.t);if(a.cat==='manga')return openManga(a);openTitle(a)}
 const RU=t=>/[а-яё]/i.test(t||'');const cap=t=>t?t[0].toUpperCase()+t.slice(1):'';
 function head(m){const g=(m.genres||[]).filter(RU).slice(0,3).join(', ');
   const meta=[m.year,m.kind,m.runtime?m.runtime+' мин':'',m.seasons?m.seasons+' сез.':'',m.episodes&&m.cat!=='film'?m.episodes+' эп.':'',m.score?'★ '+m.score:''].filter(Boolean).join(' · ');
@@ -291,6 +316,21 @@ function refreshTitle(){if(M&&M.chs&&!T){const l=histOf(M.meta.id);if(l&&l.n!=nu
 
 function okSaved(t,runtime,ep){if(!t||!t.d||!runtime||t.part)return true;const r=t.d/(runtime*60);return ep?r>0.5&&r<1.7:r>0.75&&r<1.45}
 const shortT=t=>{t=String(t||'').split(/\s+[|•]\s+|\s*—?\s*Видео от\s/)[0].trim();return t.length>70?t.slice(0,68)+'…':t};
+/* plain search on the video sites, for videos the catalogs do not know (titles given by the uploader) */
+async function vidSearch(top){const q=$('#q').value.trim(),my=sN;if(q.length<2)return;
+  const b=document.querySelector('.vs');if(b)b.remove();const el=$('#vsr');if(!el)return;
+  el.innerHTML='<div class="empty"><span class="spin"></span>Ищу на YouTube, VK, Rutube…</div>';
+  const r=await api(`/api/videosearch?q=${enc(q)}&cat=${CAT}`);if(my!==sN||!$('#vsr'))return;
+  VS=Array.isArray(r)?r:[];
+  el.innerHTML=VS.length?`<h3>Видео на сайтах</h3>`+VS.slice(0,top?5:15).map((x,i)=>`<div class="it" data-v="${i}">${img(ytThumb(x.url))}<div><div class="t">${esc(shortT(x.title))}</div>
+    <div class="m">${esc([x.site,x.duration?dur(x.duration):''].filter(Boolean).join(' · '))}</div></div></div>`).join('')
+    +(top?'<h3>Похожие фильмы в каталоге</h3>':''):(top?'':'<div class="empty">На видеосайтах тоже не нашлось. Попробуйте написать название по-другому.</div>');
+  el.querySelectorAll('[data-v]').forEach(d=>d.onclick=()=>playRaw(VS[+d.dataset.v]))}
+let VS=[];
+const ytThumb=u=>{const m=/(?:v=|youtu\.be\/)([\w-]{11})/.exec(u||'');return m?`https://i.ytimg.com/vi/${m[1]}/mqdefault.jpg`:''};
+function playRaw(x,startAt){const t=shortT(x.title);
+  T={kind:'film',meta:{id:'v:'+x.url,russian:t,cat:'film',kind:'Видео',thumb:ytThumb(x.url)},found:[x],resume:null};
+  PL={list:[x],i:0,part:0};enterPlayer(t);playList(PL.list,0,startAt||0)}
 /* films: search the video sites while the card is shown, so "Смотреть" starts at once */
 async function findFilm(){const m=T.meta,my=T;
   const r=await api(`/api/findvideo?title=${enc(m.russian||'')}&year=${m.year||''}&orig=${enc(m.name||'')}&runtime=${m.runtime||''}`);

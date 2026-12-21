@@ -3,12 +3,14 @@
 Every item: id, russian, name, year, kind, cat, genres, director, score, thumb, rank (popularity order).
 """
 import datetime
+import os
 import json
 import re
 import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import catalog
 import manga
@@ -19,14 +21,15 @@ _cache, _lock = {}, threading.Lock()
 TTL = 3600
 
 
-def cached(key, fn):
+def cached(key, fn, full=lambda v: True):
+    """Keep a list for TTL; an empty or half-done one (no network at the start) only for a minute."""
     with _lock:
         hit = _cache.get(key)
-        if hit and time.time() - hit[0] < TTL:
+        if hit and time.time() - hit[0] < (TTL if hit[2] else 60):
             return hit[1]
     val = fn()
     with _lock:
-        _cache[key] = (time.time(), val)
+        _cache[key] = (time.time(), val, bool(val) and full(val))
     return val
 
 
@@ -174,7 +177,80 @@ def _tv_rated(min_weight=80):
     return xs
 
 
+# «Наши»: the best known Soviet / Russian films and series (Wikidata, most Wikipedia articles first)
+
+
+def _ours(cat):
+    f = movies.RU_FILE.with_name(f"ours_{cat}.json")
+    old = None
+    ship = [Path(d) / f"ours_{cat}.json" for d in (os.environ.get("VD_WEB"), Path(__file__).resolve().parent) if d]
+    for src in [f] + ship:    # refreshed copy, else the one shipped
+        try:
+            old = json.loads(src.read_text(encoding="utf-8"))
+            break
+        except Exception:
+            pass
+    if old and time.time() - old["t"] < 30 * 86400:
+        with movies._ru_lock:
+            for x in old["items"]:
+                movies.CC[x["imdb"]] = 1
+        return old["items"]
+    kind = "Q11424" if cat == "film" else "Q5398426"
+    ents = {}
+    try:
+        for country in ("Q15180", "Q159"):               # USSR, Russia: most linked first
+            for off in (0, 50, 100, 150):
+                r = movies._wd_gz({"action": "query", "list": "search", "srlimit": 50, "sroffset": off, "srprop": "",
+                                   "srsort": "incoming_links_desc",
+                                   "srsearch": f"haswbstatement:P31={kind} haswbstatement:P495={country} haswbstatement:P345"}, 20)
+                qids = [x["title"] for x in (r.get("query") or {}).get("search") or []]
+                if not qids:
+                    break
+                e = movies._wd_gz({"action": "wbgetentities", "ids": "|".join(qids), "props": "labels|claims|sitelinks",
+                                   "languages": "ru|en"}, 20)
+                ents.update(e.get("entities") or {})
+                time.sleep(1.5)
+    except Exception:
+        if old:
+            return old["items"]
+        raise
+    items, seen = [], set()
+    for e in sorted(ents.values(), key=lambda e: -len(e.get("sitelinks") or {})):
+        i = movies._claim_str(e, "P345")
+        if i in seen or not i.startswith("tt"):
+            continue
+        seen.add(i)
+        lab = lambda l: ((e.get("labels") or {}).get(l) or {}).get("value", "")
+        ru = re.sub(r"\s*\([^)]*\)$", "", lab("ru") or lab("en"))
+        y = movies._year(e)
+        items.append({"id": i, "imdb": i, "russian": ru, "name": lab("en") or ru, "year": y, "cat": cat, "ours": True,
+                      "kind": "Фильм" if cat == "film" else "Сериал", "genres": [], "director": "", "score": None,
+                      "rank": len(items)})
+        if len(items) >= 80:
+            break
+
+    def pic(x):                                   # poster from IMDb suggestions (the id as the query)
+        try:
+            d = http_json("https://v3.sg.media-imdb.com/suggestion/x/" + x["imdb"] + ".json", headers=movies.HDR, timeout=10)
+            img = ((d.get("d") or [{}])[0].get("i") or {}).get("imageUrl", "")
+            x["poster"], x["thumb"] = img, movies._small(img)
+        except Exception:
+            x["poster"] = x["thumb"] = ""
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(pic, items))
+    with movies._ru_lock:
+        for x in items:
+            movies.CC[x["imdb"]] = 1
+    try:
+        f.write_text(json.dumps({"t": time.time(), "items": items}, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    return items
+
+
 def video_list(cat, lst):
+    if lst == "ours":
+        return _ours(cat)
     if cat == "series":
         if lst == "ongoing":
             return _tvmaze_ongoing()
@@ -218,4 +294,5 @@ def get(cat, lst, adult=False):
         return cached(key, lambda: manga_list(lst))
     if cat == "film" and lst == "ongoing":
         lst = "new"
-    return cached(f"{cat}:{lst}", lambda: movies.add_russian(video_list(cat, lst)))
+    return cached(f"{cat}:{lst}", lambda: movies.add_russian(video_list(cat, lst)),
+                  lambda v: any(x.get("ours") is not None for x in v))   # Wikidata answered (Russian titles, country)

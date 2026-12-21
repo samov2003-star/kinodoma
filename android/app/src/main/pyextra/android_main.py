@@ -4,6 +4,7 @@ import shutil
 import threading
 
 _started = False
+error = ""          # why the server did not start (MainActivity shows it instead of spinning forever)
 
 
 def start(data_dir, out_dir, port, downloads=False):
@@ -20,6 +21,13 @@ def start(data_dir, out_dir, port, downloads=False):
         shutil.copy(seed, data_dir)
 
     def run():
-        import server
-        server.main()
+        global error
+        try:
+            import server
+            server.main()
+            error = "сервер остановился"
+        except BaseException as e:
+            import traceback
+            traceback.print_exc()
+            error = f"{type(e).__name__}: {e}"[:300]
     threading.Thread(target=run, name="server", daemon=True).start()
