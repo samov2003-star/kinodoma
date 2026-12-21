@@ -283,7 +283,7 @@ PART_RE = re.compile(r"(?<!\d)(\d)\s*(?:-?я\s*)?(?:серия|часть|part)|
 
 def find_film(title, year=None, orig=None, runtime=None, no_cam=True):
     """Whole film (or its parts). runtime in minutes, if known."""
-    key = f"film:{title}:{year}:{orig}"
+    key = f"film2:{title}:{year}:{orig}"     # film2: scores changed (exact year), old picks are searched again
     with _lock:
         hit = _cache.get(key)
     if hit and time.time() - hit[0] < (DISK_TTL if hit[1] else TTL):    # "not found" is retried after TTL
@@ -323,8 +323,9 @@ def find_film(title, year=None, orig=None, runtime=None, no_cam=True):
         if quoted and not _has_title(quoted[0], titles):
             s -= 40
         years = [int(y) for y in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", x["title"])]
-        if year and years:
-            s += 15 if any(abs(y - year) <= 1 for y in years) else -40
+        exact = bool(year and year in years)
+        if year and years:      # the film's own year counts most: "Премьера 2025" on a re-upload of an old namesake
+            s += 30 if exact else 5 if any(abs(y - year) <= 1 for y in years) else -40
         # a sequel / other film with the same word in its name: "Матрица: Перезагрузка"
         rest = norm(x["title"]).replace(norm(title), " ", 1)
         if re.search(r"(?<!\d)[2-9](?!\d)|перезагрузк|революц|воскрешен|возвращен|продолжени|reloaded|revolutions|"
@@ -333,8 +334,13 @@ def find_film(title, year=None, orig=None, runtime=None, no_cam=True):
         cam = bool(CAM.search(x["title"]))
         if cam:
             s -= 20                   # allowed by the setting: still after the normal copies
-        x = dict(x, score=round(s, 1), cam=cam, part=int(next(g for g in part.groups() if g)) if part else None)
+        x = dict(x, score=round(s, 1), cam=cam, exact=exact,
+                 part=int(next(g for g in part.groups() if g)) if part else None)
         good.append(x)
+    if any(x["exact"] for x in good):          # copies named with the right year exist: the rest may be a namesake
+        for x in good:
+            if not x["exact"]:
+                x["score"] = round(x["score"] - 20, 1)
     good.sort(key=lambda x: -x["score"])
     # films in parts ("1 серия", "2 серия" on the same channel) -> one variant with parts
     out, used = [], set()
