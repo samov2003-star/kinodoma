@@ -162,6 +162,11 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
   </div>
 </section>
 
+<section id="vCh" class="view">
+  <div class="bar"><button onclick="back()" aria-label="Назад">←</button><div class="bt">Каналы</div></div>
+  <div id="chBox"></div>
+</section>
+
 <section id="vDl" class="view">
   <div class="bar"><button onclick="back()" aria-label="Назад">←</button><div class="bt">Скачанное</div></div>
   <div id="dlJobs"></div><div id="dlFiles" class="list"></div>
@@ -172,7 +177,8 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
 <div id="toast"></div>
 
 <script src="/static/hls.min.js"></script>
-<script src="/static/side.js?v=3"></script><script src="/static/reader.js?v=4"></script><script src="/static/manga.js?v=3"></script>
+<script src="/static/side.js?v=3"></script><script src="/static/reader.js?v=5"></script><script src="/static/manga.js?v=4"></script>
+<script src="/static/channels.js?v=1"></script>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -193,6 +199,7 @@ function render(){const id=STACK[STACK.length-1];document.querySelectorAll('.vie
   if(!play){if(!v.paused)v.pause();keepAwake(false)}
   if(id==='vHome')loadHome();window.scrollTo(0,id==='vTitle'?0:window.scrollY)}
 function back(){if(Reader.back())return true;if(Side.isOpen()){Side.close();return true}if($('#sheet').classList.contains('on')){closeSheet();return true}
+  if(STACK[STACK.length-1]==='vCh'&&Channels.back())return true;
   if(STACK.length<=1){if($('#q').value){clearQ();return true}return false}
   const id=STACK.pop();if(id==='vPlayer'){saveProgress();stopVideo()}render();
   if(STACK[STACK.length-1]==='vTitle')refreshTitle();return true}
@@ -245,7 +252,8 @@ async function loadHome(){
   for(const [k,t] of rowsFor()){const key=CAT+':'+k;const all=FRESH[key]||[],items=all.filter(fo).slice(0,30);lists[k]=items;
     if(all.length&&!items.length)continue;      // nothing of the picked origin in this row
     html+=`<h3>${t}</h3><div class="row" id="row-${k}">${items.length?items.map((a,i)=>cardHtml(a,i,k)).join(''):'<div class="dim small" style="padding:30px 4px"><span class="spin"></span>Загружаю…</div>'}</div>`}
-  $('#rows').innerHTML=html;bindCards($('#rows'),lists);
+  if(DL)html+=`<button id="bCh" style="width:100%;min-height:56px;margin-top:18px">📺 Каналы: ${CATN[CAT].toLowerCase()}</button>`;
+  $('#rows').innerHTML=html;if(DL)$('#bCh').onclick=()=>{show('vCh');Channels.open(CAT)};bindCards($('#rows'),lists);
   for(const [k] of rowsFor()){const key=CAT+':'+k;if(FRESH[key])continue;const c=CAT;
     api(`/api/fresh?cat=${c}&list=${k}`).then(r=>{if(r.items){FRESH[c+':'+k]=r.items.map(x=>({...x,cat:x.cat||c}));if(CAT===c&&STACK.length===1)loadHome()}
       else setTimeout(()=>{if(CAT===c&&STACK.length===1)loadHome()},6000)})}
@@ -521,6 +529,7 @@ function mShow(){if(T||!Manga.cur)return;M=Manga.cur;const ok=M.state==='ok',chs
   const g0=mG<0||mG>=ng?Math.floor(M.ci/G):mG,sn=(H.seen||{})['m:'+M.meta.id]||[];
   $('#tExtra').innerHTML=!chs.length?'':(ng>1?`<div class="chips" id="mg">${Array.from({length:ng},(_,g)=>`<button data-g="${g}" class="${g===g0?'on':''}">${esc(chs[g*G].k)} – ${esc(chs[Math.min(chs.length,(g+1)*G)-1].k)}</button>`).join('')}</div>`:'')+
     `<div class="eps" id="eps">${chs.slice(g0*G,(g0+1)*G).map((c,k)=>`<button data-i="${g0*G+k}" class="${sn.includes(c.k)?'seen':''}">${esc(c.k)}</button>`).join('')}</div>`;
+  if(DL&&chs.length){$('#tExtra').insertAdjacentHTML('afterbegin','<div id="mPacks" style="margin-bottom:16px"></div>');Manga.packs($('#mPacks'))}
   $('#tExtra').querySelectorAll('#mg button').forEach(b=>b.onclick=()=>{mG=+b.dataset.g;mShow()});
   $('#tExtra').querySelectorAll('#eps button').forEach(b=>b.onclick=()=>Manga.read(+b.dataset.i,0))}
 function mSaveX(x,leaving){
@@ -530,8 +539,11 @@ function mSaveX(x,leaving){
 const mSave=()=>{};                            // the reader saves its own place
 function mInit(){Manga.init({phone:true,simple:!DL,toast,last:id=>histOf(id),save:mSaveX,seen:id=>[...((H.seen||{})['m:'+id]||[])],change:()=>mShow(),
   full:on=>{if(AND&&AND.setFullscreen)AND.setFullscreen(on);keepAwake(on)},
-  download:DL?l=>{api('/api/manga/download',{title:M.meta.russian,thumb:M.meta.thumb||M.meta.poster,chapters:l.slice(0,100)}).then(()=>toast(l.length>1?`Скачиваю: ${Math.min(100,l.length)} глав`:`Скачиваю главу ${l[0].n}`))}:null})}
+  sendPack:p=>api('/api/manga/download',p).then(dlSaid),
+  download:DL?l=>api('/api/manga/download',Manga.send(l)).then(dlSaid):null})}
 mInit();
+
+Channels.init({el:$('#chBox'),play:x=>playRaw(x,0),toast});
 
 /* ---------- downloads (version "Кино дома +") ---------- */
 DL=false;let dlT=0;
@@ -539,36 +551,38 @@ api('/api/settings').then(s=>{SET=s;DL=!!s.downloads;mInit();showOrig();$('#bSid
 const mb=b=>b>1e9?(b/1e9).toFixed(1)+' ГБ':Math.round(b/1e6)+' МБ';
 function openDl(){show('vDl');dlRefresh()}
 async function dlRefresh(){clearTimeout(dlT);if(STACK[STACK.length-1]!=='vDl')return;
-  const [jobs,files]=await Promise.all([api('/api/jobs'),api('/api/files')]);
-  const act=(Array.isArray(jobs)?jobs:[]).filter(j=>j.status==='queued'||j.status==='running'||j.status==='error');
+  const [jobs,files,mng]=await Promise.all([api('/api/jobs'),api('/api/files'),api('/api/manga/local')]);
+  const act=(Array.isArray(jobs)?jobs:[]).filter(j=>j.status==='queued'||j.status==='running'||j.status==='error'||j.status==='done'&&j.missing);
   $('#dlJobs').innerHTML=act.length?'<h3>Скачивается</h3>'+act.map(j=>`<div class="job"><div>${esc(j.title)}</div>
-    ${j.status==='error'?`<div class="small" style="color:var(--red)">Не скачалось: ${esc(j.error).slice(0,140)}</div>`:
+    ${j.status==='done'?`<div class="small" style="color:var(--red)">${esc(j.note)}</div>`:j.status==='error'?`<div class="small" style="color:var(--red)">Не скачалось: ${esc(j.error).slice(0,140)}</div>`:
       `<div class="pg"><i style="width:${j.progress||0}%"></i></div><div class="small mute">${esc(j.phase)} ${j.progress?Math.round(j.progress)+'%':''} ${j.eta?'· осталось '+esc(j.eta):''}</div>`}
-    <button style="margin-top:8px;min-height:48px" onclick="dlCancel('${j.id}','${j.status}')">${j.status==='error'?'Убрать':'Отменить'}</button></div>`).join(''):'';
-  const fl=Array.isArray(files)?files:[];window.DLF=fl;
-  $('#dlFiles').innerHTML=(fl.length?'<h3>На телефоне</h3>':'')+(fl.length?fl.map((f,i)=>`<div class="it"><div style="min-width:0"><div class="t">${esc(f.name)}</div><div class="m">${mb(f.size)}</div></div>
+    <button style="margin-top:8px;min-height:48px" onclick="dlCancel('${j.id}','${j.status}')">${j.status==='error'||j.status==='done'?'Убрать':'Отменить'}</button></div>`).join(''):'';
+  const fl=Array.isArray(files)?files:[],ml=Array.isArray(mng)?mng:[];window.DLF=fl;window.DLM=ml;
+  $('#dlFiles').innerHTML=(ml.length?'<h3>Манга</h3>'+ml.map((m,i)=>`<div class="it"><div style="min-width:0"><div class="t">${esc(m.title)}</div><div class="m">${Manga.chn(m.chapters.length)} · ${mb(m.size)}</div></div>
+    <div class="acts"><button onclick="Manga.readLocal(DLM[${i}].title,DLM[${i}].chapters)" aria-label="Читать">▶</button><button onclick="dlMDel(${i})" aria-label="Удалить">🗑</button></div></div>`).join(''):'')+(fl.length?'<h3>На телефоне</h3>':'')+(fl.length?fl.map((f,i)=>`<div class="it"><div style="min-width:0"><div class="t">${esc(f.name)}</div><div class="m">${mb(f.size)}</div></div>
     <div class="acts"><button onclick="playLocal(${i})" aria-label="Смотреть">▶</button><button onclick="dlDel(${i})" aria-label="Удалить">🗑</button></div></div>`).join('')
-    :(act.length?'':'<div class="empty">Пока ничего не скачано.<br>Скачать можно в карточке фильма или в плеере → «Другое видео».</div>'));
-  if(act.some(j=>j.status!=='error'))dlT=setTimeout(dlRefresh,2000)}
-async function dlCancel(id,st){if(st!=='error'&&!confirm('Отменить скачивание?'))return;await api(st==='error'?'/api/clear':'/api/cancel',{id,ids:[id]});dlRefresh()}
+    :(act.length||ml.length?'':'<div class="empty">Пока ничего не скачано.<br>Скачать можно в карточке фильма или в плеере → «Другое видео».</div>'));
+  if(act.some(j=>j.status!=='error'&&j.status!=='done'))dlT=setTimeout(dlRefresh,2000)}
+async function dlCancel(id,st){if(st!=='error'&&st!=='done'&&!confirm('Отменить скачивание?'))return;await api(st==='error'||st==='done'?'/api/clear':'/api/cancel',{id,ids:[id]});dlRefresh()}
+async function dlMDel(i){const m=DLM[i];if(!m||!confirm(`Удалить с телефона «${m.title}» — ${Manga.chn(m.chapters.length)}?`))return;await api('/api/manga/delete',{title:m.title});dlRefresh()}
 async function dlDel(i){const f=DLF[i];if(!f||!confirm('Удалить «'+f.name+'» с телефона?'))return;await api('/api/files/delete',{f:f.f});dlRefresh()}
 function playLocal(i){const f=DLF[i];T=null;M=null;Manga.stop();PL={local:true,file:f};enterPlayer(f.name);f.ts?attach('/local.m3u8?f='+enc(f.f),'m3u8',0):attach('/local?f='+enc(f.f),'mp4',0)}
 async function dlStart(items,anime){dlSaid(anime?await api('/api/download_eps',anime):await api('/api/download',{items,opts:{mode:'video'}}))}
 function dlSaid(r){if(!r||r.error)return toast('Не получилось: '+(r?r.error:'нет ответа'));toast('Скачиваю — смотрите ⬇ «Скачанное». Телефон можно заблокировать.');
   if(window.Android&&Android.downloading)Android.downloading()}
-const isYT=u=>/(youtube\.com|youtu\.be)\//.test(u||'');
-const NOYT='Это видео есть только на YouTube: его можно смотреть, но скачать на телефон нельзя. Скачайте на компьютере.';
-async function dlVideo(x,nm){const c=sideCtx()||{},sub=Side.subFor(c),m=T.meta,thumb=m.poster||m.thumb,o={mode:'video',lang:wantLang(),fixed:true};
+/* the same film on other sites: taken when the chosen one does not give the file */
+const altsOf=(l,u)=>(l||[]).filter(y=>y.url&&y.url!==u&&!y.parts&&!y.range&&(y.score==null||y.score>=(l[0].score||0)*0.6)).map(y=>y.url).slice(0,7);
+async function dlVideo(x,nm,list){const c=sideCtx()||{},sub=Side.subFor(c),m=T.meta,thumb=m.poster||m.thumb,o={mode:'video',lang:wantLang(),fixed:true};
   nm+=T.al==='en'?' [EN]':T.al==='orig'?' [оригинал]':'';let off=0,r;
   for(const [i,p] of (x.parts||[{url:x.url}]).entries()){
-    r=await api('/api/download',{items:[{url:p.url,title:x.parts?`${nm} — часть ${i+1}`:nm,thumb}],opts:{...o,sub:sub&&{...sub,page:p.url,id:x.parts?'':sub.id,shift:x.parts?-off:sub.shift}}});off+=p.duration||0}
+    r=await api('/api/download',{items:[{url:p.url,title:x.parts?`${nm} — часть ${i+1}`:nm,thumb}],opts:{...o,alts:x.parts?[]:altsOf(list,p.url),quality:PL&&PL.split&&PL.lvl?String(PL.lvl):'',sub:sub&&{...sub,page:p.url,id:x.parts?'':sub.id,shift:x.parts?-off:sub.shift}}});off+=p.duration||0}
   dlSaid(r)}
-function dlFilm(){if(!T||!T.found||!T.found.length)return toast('Видео не найдено — скачивать нечего');const x=T.found.find(y=>!isYT(y.url)&&!(y.parts||[]).some(p=>isYT(p.url)));if(!x)return toast(NOYT);
-  const m=T.meta;dlVideo(x,`${m.russian||m.name}${m.year?' ('+m.year+')':''}`)}
+function dlFilm(){if(!T||!T.found||!T.found.length)return toast('Видео не найдено — скачивать нечего');const x=T.found[0];
+  const m=T.meta;dlVideo(x,`${m.russian||m.name}${m.year?' ('+m.year+')':''}`,T.found)}
 function dlCurrent(){closeSheet();if(!PL||!T)return;const m=T.meta;
   if(PL.anime){const vr=T.variants[T.vi];return dlStart(null,{provider:vr.provider,pid:vr.pid,ns:[PL.ep.n],title:m.russian,dub:vr.dub,thumb:m.thumb||m.poster,opts:{mode:'video',quality:PL.q,sub:Side.subFor(sideCtx())}})}
-  if(!PL.page)return toast('Сначала дождитесь, пока видео откроется');if(isYT(PL.page))return toast(NOYT);
-  dlVideo({url:PL.page},(m.russian||m.name)+(PL.se?` — ${PL.se.s} сезон ${PL.se.e} серия`:(m.year?' ('+m.year+')':'')))}
+  if(!PL.page)return toast('Сначала дождитесь, пока видео откроется');
+  dlVideo({url:PL.page},(m.russian||m.name)+(PL.se?` — ${PL.se.s} сезон ${PL.se.e} серия`:(m.year?' ('+m.year+')':'')),((PL.list||[])[PL.i]||{}).parts||((PL.list||[])[PL.i]||{}).range?[]:PL.list)}
 
 /* ---------- language, subtitles, side panel (static/side.js; only in "Кино дома +") ---------- */
 const alQ=()=>T&&T.al&&T.al!=='ru'?`&lang=${T.al}&olang=${T.meta.olang||(T.meta.cat==='anime'?'ja':'')}&otitle=${enc(T.meta.otitle||'')}`:'';

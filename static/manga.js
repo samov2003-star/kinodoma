@@ -7,11 +7,11 @@ const Manga = (() => {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   /* k = how a chapter is called in lists: webtoon seasons start their numbers anew, so the season is added there */
   const keys = c => {const s = c.some((x, i) => i && +x.n < +c[i - 1].n);c.forEach(x => {x.k = s && x.vol ? x.vol + '·' + x.n : String(x.n)});return c};
-  const css = document.createElement('style');css.textContent = `.lng select{width:100%;min-height:42px;border-radius:10px;background:#18122b;color:#ece8ff;border:1px solid var(--line2);padding:0 10px;font:inherit;font-size:14px;min-width:0}body.phone .lng select{min-height:50px;font-size:16px}`;document.head.appendChild(css);
+  const css = document.createElement('style');css.textContent = `.lng select{width:100%;min-height:42px;border-radius:10px;background:#18122b;color:#ece8ff;border:1px solid var(--line2);padding:0 10px;font:inherit;font-size:14px;min-width:0}body.phone .lng select{min-height:50px;font-size:16px}.pk{margin-top:14px}.pk .r{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.pk .r span{color:var(--mute,#9a93b8);font-size:13px}.pks{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;max-height:240px;overflow:auto}.pks button{min-height:42px;padding:0 14px}.pks button.ok{border-color:#3fbf8f;color:#7ee2b8}.pks small{display:block;font-size:11px;opacity:.75}.pkh{margin-top:8px;font-size:12px;opacity:.7}body.phone .pks button{min-height:50px;font-size:16px}`;document.head.appendChild(css);
   const get = async u => {try {return await (await fetch(u)).json()} catch (e) {return {error: 'нет связи с программой'}}}, E = encodeURIComponent;
   const pref = v => {try {if (v) localStorage.setItem('mlang', v);return localStorage.getItem('mlang') || 'ru'} catch (e) {return 'ru'}};
   const chn = n => n + (n % 10 === 1 && n % 100 !== 11 ? ' глава' : n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20) ? ' главы' : ' глав');
-  let A = {}, M = null;
+  let A = {}, M = null, LOC = null, PK = 20, DLD = null;
   const has = (s, l) => (s.langs || []).includes(l), N = l => {if (!LN[l]) {try {LN[l] = new Intl.DisplayNames(['ru'], {type: 'language'}).of(l)} catch (e) {}if (LN[l]) LN[l] = LN[l][0].toUpperCase() + LN[l].slice(1)}return LN[l] || l};
 
   async function open(a) {
@@ -60,10 +60,31 @@ const Manga = (() => {
   const forReader = () => ({langs: A.simple ? [] : langs().map(l => [l, N(l)]), lang: M.lang, sources: A.simple ? [] : srcs().map(({s, i}) => ({name: s.name, count: s['n:' + M.lang], on: s === M.src, i}))});
   function panel() {if (Reader.isOpen()) Reader.update(forReader())}
   function read(ci, pg) {
+    LOC = null;
     if (!M || !M.chs.length) return;if (ci != null) {M.ci = ci;M.pg = pg || 0}
     Reader.open({title: M.meta.russian || M.meta.name, chapters: M.chs, ci: M.ci, pg: M.pg, group: M.group, seen: A.seen(M.meta.id), long: /манхва|маньхуа|вебтун|webtoon|руманга|рукомикс/i.test(M.meta.kind || ''), ...forReader(),
       pick: {lang: setLang, source: k => setSource(srcs()[k].i)}})}
-  function save(x, leaving) {if (!M || !M.src) return;M.ci = x.ci;M.pg = x.t - 1;M.group = x.group;M.cont = true;const m = M.meta;
+  /* chapters already on the disk are read without internet; the place is kept apart from the history */
+  function readLocal(title, chs, ci) {
+    LOC = title;let p = {};try {p = JSON.parse(localStorage.getItem('lm:' + title) || '{}')} catch (e) {}
+    const same = ci == null || ci === p.ci;if (ci == null) ci = Math.min(p.ci || 0, chs.length - 1);
+    Reader.open({title, chapters: chs.map(c => ({...c, title: '', versions: [{id: 'file:' + c.f, group: ''}]})), ci, pg: same ? p.pg || 0 : 0, group: '', seen: [], long: false, langs: [], lang: '', sources: [], pick: {}})}
+  /* packs of 20 or 50 chapters for the title card */
+  const send = l => ({title: M.meta.russian || M.meta.name, thumb: M.meta.thumb || M.meta.poster || '', lang: M.lang, sources: srcs().filter(x => x.s !== M.src).map(x => x.s.id),
+    chapters: l.map(c => {const v = c.versions.find(x => x.group === M.group) || c.versions[0];return {id: v.id, n: c.n, k: c.k, vol: c.vol || '', alts: c.versions.filter(x => x !== v).map(x => x.id)}})});
+  async function packs(box, force) {
+    if (!M || !M.chs.length || M.state !== 'ok') {box.innerHTML = '';return}
+    const my = M, t = M.meta.russian || M.meta.name;
+    if (!DLD || DLD.t !== t || force) {const r = await get('/api/manga/local?title=' + E(t));if (M !== my) return;DLD = {t, chs: Array.isArray(r) && r[0] ? r[0].chapters : []}}
+    const have = new Set(DLD.chs.map(c => c.k)), P = [];for (let i = 0; i < M.chs.length; i += PK) P.push(M.chs.slice(i, i + PK));
+    box.innerHTML = `<div class="pk"><div class="r"><span>Скачать подборкой</span><div class="sgm">${[20, 50].map(n => `<button data-pk="${n}" class="${PK === n ? 'on' : ''}">по ${n} глав</button>`).join('')}</div></div><div class="pks">${P.map((l, i) => {const h = l.filter(c => have.has(c.k)).length;
+      return `<button data-pi="${i}" class="${h === l.length ? 'ok' : ''}">${h === l.length ? '✓' : '⬇'} ${esc(l[0].k)}${l.length > 1 ? '–' + esc(l[l.length - 1].k) : ''}${h && h < l.length ? `<small>${h} из ${l.length}</small>` : ''}</button>`}).join('')}</div>${have.size ? '<div class="pkh">✓ — уже скачано, откроется без интернета</div>' : ''}</div>`;
+    box.querySelectorAll('[data-pk]').forEach(b => {b.onclick = () => {PK = +b.dataset.pk;packs(box)}});
+    box.querySelectorAll('[data-pi]').forEach(b => {b.onclick = async () => {
+      const l = P[+b.dataset.pi];if (l.every(c => have.has(c.k))) return readLocal(t, DLD.chs, DLD.chs.findIndex(c => c.k === l[0].k));
+      b.disabled = true;A.sendPack(send(l), chn(l.length))}})}
+  function save(x, leaving) {if (LOC) {try {localStorage.setItem('lm:' + LOC, JSON.stringify({ci: x.ci, pg: x.t - 1}))} catch (e) {}return}
+    if (!M || !M.src) return;M.ci = x.ci;M.pg = x.t - 1;M.group = x.group;M.cont = true;const m = M.meta;
     A.save({id: String(m.id), russian: m.russian, thumb: m.thumb || m.poster, cat: 'manga', kind: m.kind, year: m.year, n: x.n, vol: x.vol, t: x.t, d: x.d, srcid: M.src.id, lang: M.lang, group: x.group, sn: (M.chs[x.ci] || {}).k || ''}, leaving)}
 
   /* language and source rows for the title card (same look as in the player) */
@@ -74,6 +95,6 @@ const Manga = (() => {
   function bind(b) {b.querySelectorAll('[data-ml]').forEach(x => {x.onclick = () => {if (x.dataset.ml !== M.lang) setLang(x.dataset.ml)}});
     const o = b.querySelector('[data-mo]'), s = b.querySelector('[data-ms]');if (o) o.onchange = () => o.value && setLang(o.value);if (s) s.onchange = () => setSource(+s.value)}
   const label = () => {if (!M || !M.chs.length) return '▶ Читать';const c = M.chs[M.ci];return M.cont ? `▶ Продолжить: глава ${c.k}${M.pg > 0 ? ', стр. ' + (M.pg + 1) : ''}` : `▶ Читать с ${M.chs[0].k} главы`};
-  return {init(a) {A = a;Reader.init({phone: a.phone, simple: a.simple, toast: a.toast, full: a.full, save, download: a.download, closed: () => {A.change();if (a.closed) a.closed()}})},
-    open, read, rows, bind, label, setLang, setSource, chn, get cur() {return M}, stop() {M = null}, version: c => c.versions.find(x => x.group === M.group) || c.versions[0]}
+  return {init(a) {A = a;Reader.init({phone: a.phone, simple: a.simple, toast: a.toast, full: a.full, save, download: a.download && (l => LOC ? A.toast('Эти главы уже скачаны') : a.download(l)), closed: () => {LOC = null;A.change();if (a.closed) a.closed()}})},
+    open, read, readLocal, packs, send, rows, bind, label, setLang, setSource, chn, get cur() {return M}, stop() {M = null}, version: c => c.versions.find(x => x.group === M.group) || c.versions[0]}
 })();

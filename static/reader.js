@@ -300,7 +300,7 @@ const Reader = (() => {
     else if (a === 'again') read(B.ci, B.pg);else if (a === 'ch') {side('');read(+b.dataset.i, 0)}
     else if (a === 'src') {if (!B.sources[+b.dataset.i].on) {save();B.pick.source(+b.dataset.i)}}
     else if (a === 'reload') {const d = b.closest('.pg'), s = segs.find(x => x.ci === +d.dataset.c);d.replaceWith(page(s, +d.dataset.i, false))}
-    else if (a === 'dl1' || a === 'dlall') {const l = (a === 'dl1' ? [B.chapters[B.ci]] : B.chapters.slice(B.ci)).map(c => ({id: version(c).id, n: c.n}));A.download(l)}
+    else if (a === 'dl1' || a === 'dlall') {const l = (a === 'dl1' ? [B.chapters[B.ci]] : B.chapters.slice(B.ci));A.download(l)}
     else if (a === 'opt') {const k = b.dataset.k, v = b.dataset.v;
       if (k === 'lang') return pickLang(v);
       if (k === 'auto') {setAuto(+v);side(+v ? '' : 'set');return}

@@ -12,6 +12,7 @@ copy /y ..\ru_titles.json stage\app\ >nul
 copy /y ..\ours_*.json stage\app\ >nul
 copy /y ..\version.txt stage\app\ >nul
 copy /y ..\update.json stage\app\ >nul
+copy /y ..\channels.json stage\app\ >nul
 copy /y ..\icon.ico stage\app\ >nul
 xcopy /e /i /y /q ..\static stage\app\static >nul
 for /f "delims=" %%p in ('where ffmpeg') do (copy /y "%%p" stage\ffmpeg\ >nul & goto ff)

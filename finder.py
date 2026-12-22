@@ -110,7 +110,46 @@ def _rutube(q):
     return out
 
 
-YA_SITES = {"VK Видео": "VK", "Mail.ru": "Mail.ru", "ОК": "OK", "Одноклассники": "OK"}
+def _peertube(q):
+    """SepiaSearch: one open search over hundreds of independent PeerTube sites."""
+    r = http_json("https://sepiasearch.org/api/v1/search/videos?" + urllib.parse.urlencode(
+        {"search": q, "count": 10, "durationMin": 1200}), headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+    return [{"url": x["url"], "title": x.get("name") or "", "channel": (x.get("channel") or {}).get("displayName") or "",
+             "duration": int(x.get("duration") or 0), "views": x.get("views") or 0, "site": "PeerTube"}
+            for x in r.get("data") or [] if x.get("url") and x.get("duration") and not x.get("nsfw")]
+
+
+def _archive(name):
+    """Internet Archive: open library of films (old and free ones above all). The search does not tell the length."""
+    r = http_json("https://archive.org/advancedsearch.php?" + urllib.parse.urlencode(
+        [("q", f'title:({re.sub(chr(91) + "^" + chr(92) + "w ]+", " ", name)}) AND mediatype:movies'), ("fl[]", "identifier"),
+         ("fl[]", "title"), ("fl[]", "year"), ("fl[]", "downloads"), ("sort[]", "downloads desc"), ("rows", 6), ("output", "json")]),
+        headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+
+    def one(x):
+        fs = http_json(f"https://archive.org/metadata/{x['identifier']}/files", headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+        fs = [(float(f["length"]), int(f.get("size") or 0), f["name"]) for f in fs.get("result") or []
+              if f.get("name", "").lower().endswith(".mp4") and re.fullmatch(r"[\d.]+", str(f.get("length") or ""))
+              and float(f["length"]) >= 2400]
+        if not fs:
+            return None
+        d, _, n = min(fs, key=lambda f: abs(f[1] - 900_000_000))      # not the huge original, not the tiny copy
+        y = str(x.get("year") or "")
+        return {"url": f"https://archive.org/download/{x['identifier']}/{urllib.parse.quote(n)}", "duration": int(d),
+                "title": str(x.get("title") or "") + (f" ({y})" if y and y not in str(x.get("title")) else ""), "channel": "",
+                "views": x.get("downloads") or 0, "site": "Internet Archive"}
+    out = []
+    for f in [_pool.submit(one, x) for x in (r.get("response") or {}).get("docs") or []]:
+        try:
+            x = f.result(timeout=6)
+            if x:
+                out.append(x)
+        except Exception:
+            pass
+    return out
+
+
+YA_SITES = {"VK Видео": "VK", "Mail.ru": "Mail.ru", "ОК": "OK", "Одноклассники": "OK", "Rutube": "Rutube", "Дзен": "Дзен"}
 _ya_cool = [0.0]
 
 
@@ -229,9 +268,12 @@ def _verify(items, keep=8, limit=6):
     return [x for x in items if x["url"] not in bad]
 
 
-def _search(queries, ya_pages=(0,), ya_n=2):
+def _search(queries, ya_pages=(0,), ya_n=2, archive=""):
     jobs = []
-    with ThreadPoolExecutor(10) as ex:
+    with ThreadPoolExecutor(12) as ex:
+        jobs.append(ex.submit(_peertube, queries[0]))
+        if archive:
+            jobs.append(ex.submit(_archive, archive))
         for i, q in enumerate(queries):
             jobs += [ex.submit(_yt, q), ex.submit(_rutube, q)]
             if i < ya_n:
@@ -326,10 +368,10 @@ LANGS = {
 RU_AUDIO = re.compile(r"дубл|перевод|озвуч|русск|\brus\b|russian|лицензи|профессиональн|многоголос|закадр|\bмво\b|\bdub\b|"
                       r"lostfilm|hdrezka|кубик|гоблин|пучков", re.I)
 ORIG_AUDIO = re.compile(r"оригинал|original|без перевода|субтитр|\bс суб\b|subtitle|\bsubs?\b|subbed", re.I)
-_LW = r"(?:eng\w*|англ\w*|рус\w*|rus\w*|indo\w*|spa\w*|esp\w*|фр\w*|fr\w*)"
-SUB_WORDS = re.compile(rf"\b{_LW}\W{{0,3}}(?:субтитр|титр|subs?\b|subtitle)\w*|(?:субтитр|\bтитр|\bsubs?\b|subtitle)\w*\W{{0,3}}(?:на |in )?{_LW}", re.I)
+_LW = r"(?:eng\w*|англ\w*|рус\w*|rus\w*|indo\w*|spa\w*|esp\w*|фр\w*|fr\w*|kor\w*|корей\w*)"
+SUB_WORDS = re.compile(rf"\b{_LW}\W{{0,3}}(?:(?:vhs|dvd|hard)\W{{0,3}})?(?:субтитр|титр|subs?\b|subtitle)\w*|(?:субтитр|\bтитр|\bsubs?\b|subtitle)\w*\W{{0,3}}(?:на |in )?{_LW}", re.I)
 # retellings under the film's name ("Full Movie | Review & Facts"), language lessons, readings of the script
-FAKE = re.compile(r"facts|practice|spoken|details|updates|analys|script|read.?along|reading|game ?movie|superhero|full story|recap|summary|tribute|"
+FAKE = re.compile(r"facts|practice|spoken|details|updates|analys|script|read.?along|reading|interpretation|information|full episodes|game ?movie|superhero|full story|recap|summary|tribute|"
                   r"movie info|тренаж|аудирован|урок|lesson|learn |английский по|по фильму|audio ?book|narrat", re.I)
 
 
@@ -349,7 +391,7 @@ def _lang_score(x, want, olang):
     where = f'{t} {x["channel"]} {urllib.parse.unquote(x["url"]) if x["site"] == "Mail.ru" else ""}'
     where = re.sub(r"[_./]+", " ", where)
     named = SUB_WORDS.sub(" ", where) if want != olang else where      # "eng sub" on a Russian film: the sound is Russian
-    if any(_names(c, named) for c in LANGS if c not in (want, olang)):
+    if any(_names(c, SUB_WORDS.sub(" ", where)) for c in LANGS if c not in (want, olang)):
         return None                       # another language is named: a Hindi / Spanish dubbing
     s = min(20.0, math.log10((x["views"] or 0) + 1) * 3)
     if re.search(r"4k|fullhd|full hd|1080|hd", t, re.I):
@@ -445,7 +487,7 @@ def find_film(title, year=None, orig=None, runtime=None, no_cam=True, lang=None,
     """Whole film (or its parts). runtime in minutes, if known. lang: sound in this language instead of Russian
     (olang = the film's own language, otitle = its own title)."""
     # film3: scores changed; a search made without the length is not reused once the length is known
-    key = f"film3:{title}:{year}:{orig}" + (f":{lang}" if lang else "") + ("" if runtime else ":nolen")
+    key = f"film4:{title}:{year}:{orig}" + (f":{lang}" if lang else "") + ("" if runtime else ":nolen")
     with _lock:
         hit = _cache.get(key)
     if hit and time.time() - hit[0] < (DISK_TTL if hit[1] else TTL):    # "not found" is retried after TTL
@@ -454,7 +496,8 @@ def find_film(title, year=None, orig=None, runtime=None, no_cam=True, lang=None,
     queries = [f"{title} {year or ''} фильм".strip()]
     if orig and norm(orig) != norm(title):
         queries.append(f"{orig} {year or ''} full movie".strip())
-    found = _search(_lang_queries(title, orig, otitle, year, lang, olang), ya_n=3) if lang else \
+    latin = next((t for t in (orig, otitle, title) if t and not re.search(r"[а-яё]", t, re.I)), "")
+    found = _search(_lang_queries(title, orig, otitle, year, lang, olang), ya_n=3, archive=latin) if lang else \
         _search(queries, ya_pages=(0, 1, 2), ya_n=1)
     rt = (runtime or 0) * 60 or _guess_len([x for x in found if not BAD.search(x["title"]) and _has_title(x["title"], titles)
                                             and not PART_RE.search(x["title"])])

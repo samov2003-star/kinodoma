@@ -42,6 +42,7 @@ try:
     from sniffer import Sniff                          # noqa: E402  (Playwright: PC only)
 except Exception:
     Sniff = None
+import channels                                        # noqa: E402
 import catalog                                         # noqa: E402
 import finder                                          # noqa: E402
 import fresh                                           # noqa: E402
@@ -150,7 +151,7 @@ LOCK = threading.Lock()
 
 def public_job(j):
     keys = ("id", "url", "title", "thumb", "status", "phase", "progress", "speed", "eta",
-            "file", "error", "mode", "created", "note")
+            "file", "error", "mode", "created", "note", "missing")
     return {k: j.get(k) for k in keys}
 
 
@@ -163,7 +164,42 @@ def new_job(url, opts, title="", thumb="", stream=None):
         JOBS[j["id"]] = j
         JOB_ORDER.append(j["id"])
     JOB_Q.put(j["id"])
+    save_queue()
     return j
+
+
+QUEUE_FILE = DATA / "queue.json"
+
+
+def save_queue():
+    """Unfinished downloads are kept on disk: they go on by themselves after the app was closed or killed."""
+    with LOCK:
+        q = [{k: j.get(k) for k in ("url", "title", "thumb", "opts", "stream", "stem", "src", "runs")}
+             for j in map(JOBS.get, JOB_ORDER) if j and j["status"] in ("queued", "running") and not j["cancel"]]
+        try:
+            tmp = QUEUE_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(q, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(QUEUE_FILE)
+        except Exception as e:
+            log("queue", str(e)[:100])
+
+
+def restore_queue():
+    try:
+        q = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    for x in q:
+        if (x.get("runs") or 0) >= 5 or not x.get("url"):      # never started properly: do not try forever
+            continue
+        j = new_job(x["url"], x.get("opts") or {}, x.get("title") or "", x.get("thumb") or "", x.get("stream"))
+        j.update(stem=x.get("stem"), src=x.get("src") or 0, runs=(x.get("runs") or 0) + 1, phase="Продолжу после перезапуска")
+    save_queue()
+    if PAIR_TMP and PAIR_TMP.exists():             # pieces nobody will continue
+        keep = tuple(j["stem"] + "." for j in JOBS.values() if j.get("stem"))
+        for p in PAIR_TMP.iterdir():
+            if not (keep and p.name.startswith(keep)):
+                p.unlink(missing_ok=True)
 
 
 def fmt_speed(b):
@@ -185,6 +221,7 @@ def fmt_eta(s):
 
 def ydl_opts(j, headers=None, fixed_title=None):
     o = j["opts"]
+    lo, hi = j.get("span") or (0, 100)         # picture and sound are downloaded one after another: one common percent
     out = Path(o.get("out_dir") or SETTINGS["out_dir"])
     if o.get("subdir"):
         out = out / safe_name(o["subdir"], 80).replace("%%", "%")
@@ -197,15 +234,15 @@ def ydl_opts(j, headers=None, fixed_title=None):
         if d["status"] == "downloading":
             tb = d.get("total_bytes") or d.get("total_bytes_estimate")
             if tb:
-                j["progress"] = round(d.get("downloaded_bytes", 0) / tb * 100, 1)
+                j["progress"] = round(lo + min(1, d.get("downloaded_bytes", 0) / tb) * (hi - lo), 1)
             elif d.get("fragment_count"):
-                j["progress"] = round((d.get("fragment_index") or 0) / d["fragment_count"] * 100, 1)
+                j["progress"] = round(lo + (d.get("fragment_index") or 0) / d["fragment_count"] * (hi - lo), 1)
             j["speed"], j["eta"] = fmt_speed(d.get("speed")), fmt_eta(d.get("eta"))
             info = d.get("info_dict") or {}
             audio_only = info.get("vcodec") == "none"
             j["phase"] = "Скачиваю звук" if (audio_only and j["mode"] == "video") else "Скачиваю"
         elif d["status"] == "finished":
-            j["progress"] = 100
+            j["progress"] = hi
 
     def pphook(d):
         if d["status"] == "started":
@@ -232,13 +269,12 @@ def ydl_opts(j, headers=None, fixed_title=None):
     }
     if headers:
         opts["http_headers"] = headers
-    if MOBILE and re.search(r"(youtube\.com|youtu\.be)/", j["url"]):
-        raise RuntimeError("С YouTube на телефоне скачать нельзя (нужна склейка видео и звука) — скачайте на компьютере")
     if MOBILE:                          # phone: no ffmpeg -> one ready file (video+sound), HLS joined natively
         # sites (VK) throttle one connection: HLS pieces are fetched 8 at a time, 720p is plenty on a phone
-        opts.update(format="b[height<=720][protocol*=m3u8]/b[height<=1080][protocol*=m3u8]/b[height<=1080]/b",
+        opts.update(format="b[height>=480][height<=1080][protocol*=m3u8]/b[height>=480][height<=1080]/"
+                           "b[height<=1080][protocol*=m3u8]/b[height<=1080]/b",
                     format_sort=["res:720", "proto:m3u8"], hls_prefer_native=True, postprocessors=[],
-                    concurrent_fragment_downloads=8)
+                    concurrent_fragment_downloads=8, fixup="never")
         opts.pop("ffmpeg_location", None)
         return opts
     if o.get("mode") == "audio":
@@ -283,6 +319,257 @@ def glob_escape(s):
     return re.sub(r"([\[\]*?])", r"[\1]", s)
 
 
+JOIN_LOCK = threading.Lock()
+
+
+def join_tracks(j, video, audio, out, length=0):
+    """Picture + sound -> one MP4 without re-encoding. On Android its own tools do it, elsewhere ffmpeg. Gives seconds."""
+    try:
+        from java import jclass                    # inside the APK
+    except ImportError:
+        r = subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(video), "-i", str(audio),
+                            "-map", "0:v", "-map", "1:a", "-c", "copy", "-f", "mp4", str(out)],
+                           capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW)
+        if r.returncode:
+            raise RuntimeError(r.stderr[-200:])
+        r = subprocess.run([shutil.which("ffprobe") or FFMPEG.replace("ffmpeg.exe", "ffprobe.exe"), "-v", "error", "-show_entries",
+                            "format=duration", "-of", "csv=p=0", str(out)], capture_output=True, text=True, creationflags=NO_WINDOW)
+        return float(r.stdout.strip() or 0)
+    Mux, res = jclass("ru.kinodoma.Mux"), {}
+
+    def go():
+        try:
+            res["ms"] = Mux.join(str(video), str(audio), str(out))
+        except BaseException as e:
+            res["err"] = e
+    with JOIN_LOCK:
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        while t.is_alive():
+            t.join(1)
+            if length:
+                j["progress"] = round(97 + min(1, Mux.pos / 1000 / length) * 2.5, 1)
+                j["phase"] = f"Склеиваю видео и звук: {min(100, int(Mux.pos / 10 / length))}%"
+            if j["cancel"]:
+                Mux.stop = True
+    if j["cancel"]:
+        raise DownloadCancelled("cancel")
+    if "err" in res:
+        raise RuntimeError(f"не склеилось: {res['err']}")
+    return res["ms"] / 1000
+
+
+def clean_adts(f):
+    """Sound from a stream comes with an ID3 tag before every piece; the joiner wants plain AAC frames."""
+    b, out, i = f.read_bytes(), bytearray(), 0
+    if b[:3] != b"ID3" and b[:1] != b"\xff":
+        return
+    while i + 10 <= len(b):
+        if b[i:i + 3] == b"ID3":
+            i += 10 + (b[i + 6] << 21 | b[i + 7] << 14 | b[i + 8] << 7 | b[i + 9])
+        elif b[i] == 0xFF and b[i + 1] & 0xF6 == 0xF0:
+            n = (b[i + 3] & 3) << 11 | b[i + 4] << 3 | b[i + 5] >> 5
+            if n < 7:
+                i += 1
+                continue
+            out += b[i:i + n]
+            i += n
+        else:
+            i += 1
+    f.write_bytes(out)
+
+
+def pick_pairs(info, height, lang=None):
+    """[(picture, sound)] worth trying, best first: plain files, then the pieces of a stream."""
+    fs = [f for f in info.get("formats") or [] if f.get("url")]
+    out = []
+    for hls in (False, True):
+        ok = lambda f: ("m3u8" in (f.get("protocol") or "")) == hls and (hls or (f.get("protocol") or "").startswith("http")
+                                                                          and "dash" not in f["protocol"])
+        vid = [f for f in fs if ok(f) and (f.get("vcodec") or "").startswith("avc1") and f.get("acodec") in (None, "none")]
+        aud = [f for f in fs if ok(f) and f.get("vcodec") == "none" and (hls or f.get("ext") == "m4a") and "drc" not in f["format_id"]]
+        if not vid or not aud:
+            continue
+        low = [f for f in vid if (f.get("height") or 0) <= height] or [min(vid, key=lambda f: f.get("height") or 0)]
+        base = lambda f: (f.get("language") or "").split("-")[0].lower()
+        top = max(f.get("language_preference") or -1 for f in aud)
+        a = [f for f in aud if lang and base(f) == lang] or [f for f in aud if (f.get("language_preference") or -1) == top]
+        out.append((max(low, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0)),
+                    max(a, key=lambda f: ((f.get("audio_channels") or 2) <= 2, f.get("quality") or 0, f.get("tbr") or 0, f["format_id"]))))
+    return out
+
+
+# on Android the common folder is slow for many small writes: pieces are joined in the app's own folder
+PAIR_TMP = DATA / "parts" if MOBILE else None
+
+
+def run_pair(j, url, fixed_title=None):
+    """Phone: a site that gives picture and sound separately (YouTube). False when it has an ordinary single file."""
+    import copy
+    with yt_dlp.YoutubeDL({**ydl_opts(j), "format": "bv/b"}) as y:
+        info = y.extract_info(url, download=False)
+    finder.remember(url, info)
+    o = j["opts"]
+    q = str(o.get("quality") or "")
+    pairs = pick_pairs(info, min(1080, int(q)) if q.isdigit() else 720, o.get("lang"))
+    single = [f for f in info.get("formats") or [] if f.get("url") and f.get("vcodec") not in (None, "none")
+              and f.get("acodec") not in (None, "none")]
+    if o.get("way") == "hls":                      # for tests
+        pairs = pairs[-1:]
+    if not pairs or single and max(f.get("height") or 0 for f in single) >= 480:
+        return False
+    if j["title"] == j["url"]:
+        j["title"] = info.get("title") or j["title"]
+    j["thumb"] = j["thumb"] or info.get("thumbnail") or ""
+    base = ydl_opts(j)
+    home = Path(base["paths"]["home"])
+    tmp = PAIR_TMP or Path(base["paths"]["temp"])
+    tmp.mkdir(parents=True, exist_ok=True)
+    home.mkdir(parents=True, exist_ok=True)
+    need = sum(f.get("filesize") or f.get("filesize_approx") or 0 for f in pairs[0]) * 2.1
+    if need and shutil.disk_usage(home).free < need:
+        raise NoSpace(f"Мало места на телефоне: нужно {need / 1e9:.1f} ГБ")
+    if not j.get("stem"):
+        j["stem"] = unique_stem(home, safe_name(fixed_title or info.get("title") or "видео", 110).replace("%%", "%"))
+        save_queue()
+    err = None
+    for v, a in pairs:
+        got = []
+        try:
+            for f, span in ((v, (0, 88)), (a, (88, 97))):
+                name = f"{j['stem']}.f{f['format_id']}"
+                j["span"] = span
+                opt = ydl_opts(j)
+                opt.update(format=f["format_id"], paths={"home": str(tmp)}, outtmpl={"default": name.replace("%", "%%") + ".%(ext)s"})
+                opt.pop("format_sort", None)
+                with yt_dlp.YoutubeDL(opt) as y:
+                    r = y.process_ie_result(copy.deepcopy(info), download=True)
+                fp = Path(((r.get("requested_downloads") or [{}])[-1]).get("filepath") or tmp / f"{name}.{f['ext']}")
+                if not fp.exists() or fp.stat().st_size < 1000:
+                    raise RuntimeError("сайт отдал пустой файл")
+                got.append(fp)
+            j["span"], j["phase"], j["speed"], j["eta"] = None, "Склеиваю видео и звук", "", ""
+            if "m3u8" in a["protocol"]:
+                clean_adts(got[1])
+            out = tmp / (j["stem"] + ".join.mp4")
+            sec = join_tracks(j, got[0], got[1], out, info.get("duration"))
+            if info.get("duration") and sec < info["duration"] * 0.97 - 2:
+                out.unlink(missing_ok=True)
+                raise RuntimeError(f"файл вышел короче видео: {sec:.0f} из {info['duration']} с")
+            f = home / (j["stem"] + ".mp4")
+            for p in [*got, *(p for p in tmp.glob(glob_escape(j["stem"]) + ".f*"))]:
+                p.unlink(missing_ok=True)
+            shutil.move(str(out), str(f))
+            j["file"], j["progress"] = str(f), 100
+            try:
+                tmp.rmdir()
+            except OSError:
+                pass
+            return True
+        except DownloadCancelled:
+            raise
+        except Exception as e:
+            err = e
+            log("pair", v["format_id"], a["format_id"], clean_err(e)[:200])
+            if not finder._online():
+                raise                              # the pieces stay: the same way goes on when the network is back
+            for p in got:
+                p.unlink(missing_ok=True)
+        finally:
+            j["span"] = None
+    if single:
+        return False                               # at least the small single file
+    raise err
+
+
+class NoSpace(RuntimeError):
+    pass
+
+
+def drop_parts(j):
+    """Pieces of a source that failed must not be continued with another video."""
+    o = j["opts"]
+    out = Path(o.get("out_dir") or SETTINGS["out_dir"])
+    if o.get("subdir"):
+        out = out / safe_name(o["subdir"], 80).replace("%%", "%")
+    if j.get("stem"):
+        for p in [p for d in (out / ".part", PAIR_TMP) if d and d.exists() for p in d.glob(glob_escape(j["stem"]) + ".*")]:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+def better_first(j, urls):
+    """A blurry copy (below 480 lines) gives way to the same film in good quality on another site."""
+    def height(u):
+        try:
+            with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True, "socket_timeout": 12}) as y:
+                i = y.extract_info(u, download=False)
+            return max([f.get("height") or 0 for f in i.get("formats") or [] if f.get("vcodec") != "none"] or [0]), i.get("duration") or 0
+        except Exception:
+            return -1, 0
+    h0, d0 = height(urls[0])
+    if h0 <= 0 or h0 >= 480:                       # good, unknown or not opening: the usual order
+        return urls
+    j["phase"] = f"Качество низкое ({h0}p) — ищу лучше"
+    with ThreadPoolExecutor(3) as ex:
+        hs = list(ex.map(height, urls[1:]))
+    rest = [(u, h) for u, (h, d) in zip(urls[1:], hs) if h > h0 and (not d or not d0 or abs(d - d0) < max(240, d0 * 0.08))]
+    good = [u for u, h in rest if h >= 480] or [u for u, h in sorted(rest, key=lambda x: -x[1])]
+    log("better", h0, hs, good[:1])
+    return good + [u for u in urls if u not in good]
+
+
+def run_sources(j):
+    """The chosen video; when its site does not give it, the same film from the next site. A lost network is waited for."""
+    urls = list(dict.fromkeys([j["url"]] + [u for u in j["opts"].get("alts") or [] if isinstance(u, str) and u.startswith("http")]))[:8]
+    moved = False
+    if len(urls) > 1 and j["mode"] == "video" and not j.get("src") and not j.get("stem"):
+        j["phase"] = "Проверяю качество"
+        urls = better_first(j, urls)
+        if urls[0] != j["url"]:
+            j["opts"]["alts"], j["url"] = urls[1:], urls[0]            # after a restart it goes on from the same place
+            moved = True
+            save_queue()
+    title, sub, errs = j["title"] if j["opts"].get("fixed") else None, j["opts"].get("sub"), []
+    k, tries, waited = min(j.get("src") or 0, len(urls) - 1), 0, 0
+    while True:
+        u = urls[k]
+        try:
+            if (k or moved) and sub:
+                j["opts"]["sub"] = {**sub, "id": "", "page": u, "shift": 0, "d": 0}
+            if not (MOBILE and j["mode"] == "video" and run_pair(j, u, title)):
+                run_download(j, u, None, title)
+            if k:
+                j["note"] = "скачано из запасного источника: " + re.sub(r"^www\.", "", urlparse(u).netloc)
+            return
+        except (DownloadCancelled, NoSpace):
+            raise
+        except Exception as e:
+            if j["cancel"]:
+                raise DownloadCancelled("cancel")
+            t = wait_net(j, waited)
+            if t:
+                waited += t
+                continue
+            log("source", k + 1, "of", len(urls), u, clean_err(e)[:160])
+            tries += 1
+            if tries < 2 and not is_unsupported(e) and not re.search(r"not available|removed|private|unavailable|удален", str(e), re.I):
+                j["phase"] = "Пробую ещё раз"
+                time.sleep(3)
+                continue
+            errs.append(e)
+            if k + 1 >= len(urls):
+                if len(urls) > 1:
+                    raise RuntimeError(f"Не отдал ни один из источников ({len(urls)}). Первый ответил: {clean_err(errs[0])[:160]}")
+                raise
+            drop_parts(j)
+            k, tries = k + 1, 0
+            j["src"], j["progress"], j["phase"] = k, 0, f"Беру из другого источника ({k + 1} из {len(urls)})"
+            save_queue()
+
+
 def run_download(j, url, headers=None, fixed_title=None):
     with yt_dlp.YoutubeDL(ydl_opts(j, headers, fixed_title)) as y:
         info = y.extract_info(url, download=False)
@@ -296,8 +583,10 @@ def run_download(j, url, headers=None, fixed_title=None):
         o = j["opts"]
         if o.get("start") or o.get("end"):
             stem += f" [{o.get('start') or '0'}-{o.get('end') or 'конец'}]".replace(":", ".")
-        stem = unique_stem(home, safe_name(stem, 150).replace("%%", "%"), o.get("mode") == "audio")
-        j["stem"] = stem
+        stem = j.get("stem") or unique_stem(home, safe_name(stem, 110 if MOBILE else 150).replace("%%", "%"), o.get("mode") == "audio")
+        if j.get("stem") != stem:
+            j["stem"] = stem
+            save_queue()
         y.params["outtmpl"] = {"default": stem.replace("%", "%%") + ".%(ext)s"}
         info = y.process_ie_result(info, download=True)
         if info:
@@ -451,61 +740,234 @@ def make_vertical(j):
     j["file"] = str(dst)
 
 
-def run_manga(j):
-    """Chapter -> one .cbz file (zip of pages, opens in any comic reader)."""
-    o = j["opts"]
-    folder = Path(o["out_dir"])
-    for part in o["subdir"].split("/"):
-        folder = folder / part
-    folder.mkdir(parents=True, exist_ok=True)
-    j["phase"] = "Получаю страницы"
-    urls = manga.pages(j["stream"]["manga"])
-    n = str(j["stream"]["n"])
-    num = n.zfill(4) if n.replace(".", "").isdigit() and "." not in n else n
-    dst = folder / f"Глава {num}.cbz"
-    tmp = dst.with_suffix(".part")
+CH_NAME = re.compile(r"^(?:Том (\S+) )?Глава (.+)$")
+
+
+def manga_dir(title):
+    return Path(SETTINGS["out_dir"]) / "Манга" / safe_name(title or "Манга", 80).replace("%%", "%")
+
+
+def chapter_file(folder, ch):
+    """The volume is in the name only when chapter numbers start anew in every season."""
+    n, vol = str(ch["n"]), str(ch.get("vol") or "")
+    num = n.zfill(4) if n.isdigit() else n
+    return folder / (safe_name((f"Том {vol} " if vol and "·" in str(ch.get("k") or "") else "") + f"Глава {num}").replace("%%", "%") + ".cbz")
+
+
+def cbz_ok(f):
+    """A whole chapter: the archive opens and has as many pages as the site had."""
+    import zipfile
     try:
-        _write_cbz(j, urls, tmp)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    if j["cancel"]:
-        tmp.unlink(missing_ok=True)
-        raise DownloadCancelled("cancel")
-    tmp.replace(dst)
-    j["file"] = str(dst)
+        with zipfile.ZipFile(f) as z:
+            n = len(z.namelist())
+            m = re.match(rb"pages=(\d+)", z.comment or b"")
+            return n > 0 and (not m or int(m[1]) == n)
+    except Exception:
+        return False
+
+
+def local_manga(title=None):
+    """Downloaded chapters: [{"title","size","chapters":[{"k","n","vol","f"}]}], for reading without internet."""
+    root = Path(SETTINGS["out_dir"])
+    dirs = [manga_dir(title)] if title else sorted((root / "Манга").glob("*")) if (root / "Манга").exists() else []
+    out = []
+    for d in dirs:
+        chs, size = [], 0
+        for f in d.glob("*.cbz") if d.is_dir() else []:
+            m = CH_NAME.match(f.stem)
+            if not m:
+                continue
+            n = (m[2].lstrip("0") or "0") if m[2].isdigit() else m[2]
+            size += f.stat().st_size
+            chs.append({"n": n, "vol": m[1] or "", "k": f"{m[1]}·{n}" if m[1] else n, "f": str(f.relative_to(root)).replace("\\", "/")})
+        num = lambda x: float(x) if re.fullmatch(r"\d+(\.\d+)?", x or "") else 0
+        chs.sort(key=lambda c: (num(c["vol"]), num(c["n"]), c["n"]))
+        if chs:
+            out.append({"title": d.name, "size": size, "chapters": chs})
+    return out
+
+
+def wait_net(j, waited=0):
+    """Without internet a download waits (up to an hour) instead of failing. Gives the seconds waited, 0 = it is there."""
+    t = 0
+    while not finder._online() and waited + t < 3600:
+        j["phase"], j["speed"], j["eta"] = "Нет интернета — жду", "", ""
+        for _ in range(5):
+            if j["cancel"]:
+                raise DownloadCancelled("cancel")
+            time.sleep(1)
+        t += 5
+    return t
+
+
+def _picture(b):
+    """'' = not a picture, 'cut' = its end is missing, 'ok'."""
+    if b[:3] == b"\xff\xd8\xff":
+        return "ok" if b"\xff\xd9" in b[-4096:] else "cut"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "ok" if b"IEND" in b[-64:] else "cut"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "ok" if len(b) >= int.from_bytes(b[4:8], "little") + 8 else "cut"
+    return "ok" if b[:4] == b"GIF8" or b[4:8] == b"ftyp" or b[:2] == b"BM" else ""
 
 
 def _page_bytes(j, i, u):
-    for attempt in range(3):
+    import hashlib
+    sha = re.search(r"mangadex\.\w+/data/.*-([0-9a-f]{64})\.\w+$", u)      # MangaDex: the checksum is in the name
+    for attempt in range(4):
         if j["cancel"]:
             return None
         try:
             with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as r:
                 data = r.read()
-                if r.status == 200 and data and not data.lstrip()[:1] == b"<":       # a web page instead of a picture
-                    return data
-        except Exception:
-            pass
+                whole = r.headers.get("Content-Length") == str(len(data))
+            p = _picture(data)
+            if sha and hashlib.sha256(data).hexdigest() != sha[1]:
+                p = ""
+            if p == "ok" or p == "cut" and whole and attempt == 3:      # the site itself keeps it without the end mark
+                return data
+        except Exception as e:
+            if getattr(e, "code", 0) in (403, 404, 410) and attempt:
+                break
         time.sleep(1 + attempt)
     raise RuntimeError(f"страница {i} не скачалась")
 
 
-def _write_cbz(j, urls, tmp):
+def save_chapter(j, vid, dst, tick):
+    """Every page or nothing: a chapter with a missing page is not saved."""
     import zipfile
-    from concurrent.futures import ThreadPoolExecutor
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z, ThreadPoolExecutor(4) as ex:
-        fs = [ex.submit(_page_bytes, j, i, u) for i, u in enumerate(urls, 1)]
-        try:
-            for i, (f, u) in enumerate(zip(fs, urls), 1):
-                data = f.result()
-                if j["cancel"] or data is None:
-                    break
-                z.writestr(f"{i:03d}{Path(urlparse(u).path).suffix or '.jpg'}", data)
-                j["phase"], j["progress"] = f"Страница {i}/{len(urls)}", round(i / len(urls) * 100, 1)
-        finally:
-            for f in fs:
-                f.cancel()
+    urls = manga.pages(vid)
+    if not urls:
+        raise RuntimeError("сайт не показал страниц")
+    tmp = dst.with_suffix(".part")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z, ThreadPoolExecutor(4) as ex:
+            fs = [ex.submit(_page_bytes, j, i, u) for i, u in enumerate(urls, 1)]
+            prev, same = None, 0
+            try:
+                for i, (f, u) in enumerate(zip(fs, urls), 1):
+                    data = f.result()
+                    if j["cancel"] or data is None:
+                        raise DownloadCancelled("cancel")
+                    ext = Path(urlparse(u).path).suffix.lower()
+                    same = same + 1 if data == prev else 0
+                    prev = data
+                    if same >= 3:
+                        raise RuntimeError("вместо страниц сайт отдаёт заглушку")
+                    z.writestr(f"{i:03d}{ext if ext in ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif') else '.jpg'}", data)
+                    tick(i, len(urls))
+            finally:
+                for f in fs:
+                    f.cancel()
+            z.comment = b"pages=%d" % len(urls)
+        if not cbz_ok(tmp):
+            raise RuntimeError("архив главы не прошёл проверку")
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def run_manga(j):
+    """A pack of chapters, one .cbz each. Every chapter is checked; what one site does not give is taken from another."""
+    st = j["stream"]["manga"]
+    chs, folder, lang = [dict(c) for c in st["chapters"]], manga_dir(st["title"]), st.get("lang") or "ru"
+    folder.mkdir(parents=True, exist_ok=True)
+    seasons = any("·" in str(c.get("k") or "") for c in chs)
+    lists, fails = {}, {}
+
+    def elsewhere(ch):
+        """The same chapter on the other sites, asked only when it is needed."""
+        for sid in st.get("sources") or []:
+            if sid not in lists:
+                try:
+                    lists[sid] = manga.chapters(sid, lang)
+                except Exception as e:
+                    log("manga list", sid, clean_err(e)[:100])
+                    lists[sid] = []
+            same = [c for c in lists[sid] if str(c["n"]) == str(ch["n"])]
+            if seasons:
+                same = [c for c in same if str(c.get("vol") or "") == str(ch.get("vol") or "")]
+            if len(same) == 1:                     # two chapters under one number: which one it is, is not known
+                yield from (v["id"] for v in same[0]["versions"][:3])
+
+    if not seasons:                                # numbers the chosen site skips
+        have = {int(c["n"]) for c in chs if str(c["n"]).isdigit()}
+        holes = [n for n in range(min(have), max(have)) if n not in have] if have else []
+        if len(holes) <= len(chs):
+            chs += [{"n": str(n), "k": str(n), "id": "", "hole": True} for n in holes]
+            chs.sort(key=lambda c: float(c["n"]) if re.fullmatch(r"\d+(\.\d+)?", str(c["n"])) else 1e9)
+    total, other, done = len(chs), 0, set()
+
+    def one(k, ch):
+        nonlocal other
+        dst = chapter_file(folder, ch)
+        name = f"Глава {ch['n']} ({k + 1} из {total})"
+        if cbz_ok(dst):
+            return True
+        if shutil.disk_usage(folder).free < 150_000_000:
+            raise NoSpace("Заканчивается место на диске — освободите его и запустите скачивание снова")
+        j["phase"] = name
+
+        def tick(i, n):
+            j["phase"], j["progress"] = f"{name}: страница {i}/{n}", round((len(done) + i / n) / total * 100, 1)
+        tried, own = set(), [ch["id"]] + list(ch.get("alts") or [])
+        import itertools
+        first = [v for v in own if v]
+        down = lambda v: fails.get(v.split(":")[0], 0) >= 3              # this site gives nothing today: ask it last
+        order = itertools.chain((v for v in first if not down(v)), elsewhere(ch), (v for v in first if down(v)))
+        for vid in order:
+            if vid in tried:
+                continue
+            tried.add(vid)
+            for attempt in range(3):
+                try:
+                    save_chapter(j, vid, dst, tick)
+                    fails[vid.split(":")[0]] = 0
+                    other += vid not in own
+                    return True
+                except (DownloadCancelled, NoSpace):
+                    raise
+                except Exception as e:
+                    if j["cancel"]:
+                        raise DownloadCancelled("cancel")
+                    log("manga", vid, clean_err(e)[:120])
+                    if not wait_net(j) and attempt:
+                        fails[vid.split(":")[0]] = fails.get(vid.split(":")[0], 0) + 1
+                        break
+                    j["phase"] = f"{name}: пробую ещё раз"
+                    time.sleep(2)
+        return False
+
+    for again in range(3):                         # what failed is asked for again after a rest
+        left = [(k, c) for k, c in enumerate(chs) if k not in done]
+        if again:
+            left = [(k, c) for k, c in left if not c.get("hole")]
+            if not left:
+                break
+            j["phase"] = f"Осталось глав: {len(left)} — повторю через полминуты"
+            for _ in range(30):
+                if j["cancel"]:
+                    raise DownloadCancelled("cancel")
+                time.sleep(1)
+            lists.clear()
+        for k, c in left:
+            if j["cancel"]:
+                raise DownloadCancelled("cancel")
+            if one(k, c):
+                done.add(k)
+                j["progress"] = round(len(done) / total * 100, 1)
+    bad = [c["n"] for k, c in enumerate(chs) if not cbz_ok(chapter_file(folder, c))]
+    good = [c for k, c in enumerate(chs) if str(c["n"]) not in map(str, bad)]
+    if not good:
+        raise RuntimeError("Главы не отдал ни один сайт — попробуйте позже")
+    j["file"] = str(chapter_file(folder, good[0]))
+    note = [f"скачано глав: {total - len(bad)} из {total}"]
+    if other:
+        note.append(f"с другого сайта: {other}")
+    if bad:
+        j["missing"] = True
+        note.append("нет ни на одном сайте: " + ", ".join(map(str, bad[:30])) + ("…" if len(bad) > 30 else ""))
+    j["note"] = " · ".join(note)
 
 
 def worker():
@@ -522,11 +984,11 @@ def worker():
                 run_download(j, j["stream"]["url"], j["stream"]["headers"], j["title"])
             else:
                 try:
-                    run_download(j, j["url"], None, j["title"] if j["opts"].get("fixed") else None)
+                    run_sources(j)
                 except DownloadCancelled:
                     raise
                 except Exception as e:
-                    if not is_unsupported(e):
+                    if not is_unsupported(e) or Sniff is None:
                         raise
                     log("fallback sniff:", j["url"], clean_err(e)[:120])
                     run_sniffed(j)
@@ -541,10 +1003,15 @@ def worker():
             j["status"], j["phase"], j["progress"] = "done", "Готово", 100
         except DownloadCancelled:
             j["status"], j["phase"] = "cancelled", "Отменено"
+            if MOBILE:
+                drop_parts(j)
         except Exception as e:
+            if MOBILE:
+                drop_parts(j)                      # hidden pieces would only eat the memory of the phone
             j["status"], j["phase"], j["error"] = "error", "Ошибка", clean_err(e)
             log("job error", j["url"], traceback.format_exc()[-800:])
         j["speed"] = j["eta"] = ""
+        save_queue()
         with LOCK:
             TAKEN.discard(("a:" if j["mode"] == "audio" else "v:") + (j.get("stem") or "").lower())
 
@@ -1285,6 +1752,40 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/manga/chapters":
             q = parse_qs(u.query)
             self._json(manga.chapters(q["id"][0], q.get("lang", ["ru"])[0]))
+        elif u.path == "/api/channels":
+            self._json(channels.listing(DATA))
+        elif u.path == "/api/channel":
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            try:
+                self._json(channels.videos(q["site"], q["id"], q.get("q", "").strip()))
+            except Exception as e:
+                self._json({"error": clean_err(e)[:160]})
+        elif u.path == "/api/manga/local":
+            self._json(local_manga(parse_qs(u.query).get("title", [""])[0]))
+        elif u.path == "/cbz":
+            import zipfile
+            q = parse_qs(u.query)
+            f = self._local_path(q.get("f", [""])[0])
+            try:
+                with zipfile.ZipFile(f) as z:
+                    nm = z.namelist()[int(q.get("i", ["0"])[0])]
+                    b = z.read(nm)
+            except Exception:
+                return self._json({"error": "страницы нет"}, 404)
+            self.send_response(200)
+            self.send_header("Content-Type", {"png": "image/png", "webp": "image/webp", "gif": "image/gif", "avif": "image/avif"}
+                             .get(nm.rsplit(".", 1)[-1], "image/jpeg"))
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+        elif u.path == "/api/manga/pages" and parse_qs(u.query)["ch"][0].startswith("file:"):
+            import zipfile
+            rel = parse_qs(u.query)["ch"][0][5:]
+            f = self._local_path(rel)
+            if not f:
+                return self._json({"error": "файл главы удалён"})
+            with zipfile.ZipFile(f) as z:
+                self._json([[f"/cbz?f={quote(rel, safe='')}&i={i}", None, None] for i in range(len(z.namelist()))])
         elif u.path == "/api/manga/pages":
             q = parse_qs(u.query)
             saver = q.get("saver", ["0"])[0] == "1"
@@ -1377,13 +1878,14 @@ class H(BaseHTTPRequestHandler):
                         made.append(new_job(it["url"], opts, it.get("title", ""), it.get("thumb", "")))
                 return self._json({"ok": True, "ids": [j["id"] for j in made]})
             if p == "/api/manga/download":
-                ids = []
-                for ch in d.get("chapters") or []:
-                    name = f"{d.get('title', 'Манга')} — глава {ch['n']}"
-                    j = new_job(f"manga:{ch['id']}", {"out_dir": SETTINGS["out_dir"], "mode": "manga",
-                                                      "subdir": "Манга/" + safe_name(d.get("title") or "Манга", 80)},
-                                name, d.get("thumb", ""), stream={"manga": ch["id"], "n": ch["n"]})
-                    ids.append(j["id"])
+                chs = [{k: c.get(k) for k in ("id", "n", "k", "vol", "alts")} for c in d.get("chapters") or [] if c.get("id")]
+                if not chs:
+                    return self._json({"error": "нет глав"})
+                t = d.get("title") or "Манга"
+                name = f"{t} — глава {chs[0]['n']}" if len(chs) == 1 else f"{t} — главы {chs[0]['k'] or chs[0]['n']}–{chs[-1]['k'] or chs[-1]['n']}"
+                ids = [new_job("manga:" + chs[0]["id"], {"mode": "manga", "out_dir": SETTINGS["out_dir"]}, name, d.get("thumb", ""),
+                               stream={"manga": {"title": t, "lang": d.get("lang") or "ru", "chapters": chs,
+                                                 "sources": [x for x in d.get("sources") or [] if isinstance(x, str)][:9]}})["id"]]
                 return self._json({"ok": True, "ids": ids})
             if p == "/api/progress":
                 progress(d)
@@ -1446,6 +1948,7 @@ class H(BaseHTTPRequestHandler):
                     j["cancel"] = True
                     if j["status"] == "queued":
                         j["status"], j["phase"] = "cancelled", "Отменено"
+                    save_queue()
                 return self._json({"ok": True})
             if p == "/api/clear":
                 with LOCK:
@@ -1453,6 +1956,23 @@ class H(BaseHTTPRequestHandler):
                         if JOBS[i]["status"] in ("done", "error", "cancelled"):
                             JOB_ORDER.remove(i)
                             JOBS.pop(i)
+                return self._json({"ok": True})
+            if p == "/api/channels/add":
+                try:
+                    return self._json(channels.add(DATA, str(d.get("link") or ""), d.get("cat") if d.get("cat") in ("film", "series", "anime", "manga") else "film"))
+                except Exception as e:
+                    return self._json({"error": str(e)[:200] if isinstance(e, ValueError) else "Канал не открылся: " + clean_err(e)[:120]})
+            if p == "/api/channels/remove":
+                channels.remove(DATA, d.get("site"), d.get("id"))
+                return self._json({"ok": True})
+            if p == "/api/manga/delete":
+                folder = manga_dir(d.get("title") or "?")
+                for f in folder.glob("*.cbz"):
+                    f.unlink()
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
                 return self._json({"ok": True})
             if p == "/api/files/delete":
                 root = Path(SETTINGS["out_dir"]).resolve()
@@ -1533,6 +2053,7 @@ def main():
     if FROZEN:
         import appupdate
         appupdate.auto(DATA, APP)
+    restore_queue()
     for _ in range(max(1, int(SETTINGS.get("workers", 2)))):
         threading.Thread(target=worker, daemon=True).start()
     ThreadingHTTPServer.allow_reuse_address = os.name != "nt"   # on Windows reuse lets 2 copies share the port

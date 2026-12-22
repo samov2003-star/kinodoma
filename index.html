@@ -210,6 +210,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
   <div class="tabs">
     <button class="tab on" data-t="player">▶ Плеер</button>
     <button class="tab" data-t="fresh">🆕 Новинки</button>
+    <button class="tab" data-t="chan">📺 Каналы</button>
     <button class="tab adv" data-t="link">🔗 По ссылке</button>
     <button class="tab adv" data-t="jobs">⬇ Загрузки<span class="n" id="jobsN" style="display:none"></span></button>
   </div>
@@ -271,6 +272,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
           <div id="mMsg" class="mut" style="margin-top:10px;text-align:center"></div>
           <div id="mRows"></div>
           <div class="row adv" style="gap:8px;margin-top:14px;flex-wrap:wrap"><button onclick="mDl()">⬇ Скачать главу</button><button onclick="mDlAll()" id="mDlAllB">⬇ Скачать все</button></div>
+          <div id="mPacks"></div>
         </div>
         <div class="eps" id="chs" style="grid-template-columns:repeat(auto-fill,minmax(64px,1fr))"></div>
         <div class="rel" id="mrel"></div>
@@ -280,6 +282,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
   </section>
 
   <!-- ============ FRESH ============ -->
+  <section id="t-chan"><div class="card" id="chBox"></div></section>
   <section id="t-fresh">
     <div class="card">
       <div class="row">
@@ -335,7 +338,8 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
 </main>
 <div class="toast" id="toast"></div>
 
-<script src="/static/side.js?v=3"></script><script src="/static/reader.js?v=4"></script><script src="/static/manga.js?v=3"></script>
+<script src="/static/side.js?v=3"></script><script src="/static/reader.js?v=5"></script><script src="/static/manga.js?v=4"></script>
+<script src="/static/channels.js?v=1"></script>
 <script>
 const $=s=>document.querySelector(s);
 // MangaLib covers want a referer (any page is fine) — send the app's own address; other sites get none
@@ -348,8 +352,10 @@ const dur=s=>{if(!s)return'';s=Math.round(s);const h=s/3600|0,m=(s%3600)/60|0,x=
 const isUrl=s=>/^https?:\/\//i.test(s.trim());
 
 /* ---------- tabs ---------- */
+Channels.init({el:$('#chBox'),play:x=>playRaw(x,0),toast:t=>toast(t)});
 function showTab(t){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
   document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id==='t-'+t));
+  if(t==='chan'&&!$('#chBox').innerHTML)Channels.open(CAT);
   if(t==='fresh'&&!F.loaded){F.loaded=true;fSetCat(CAT)}}
 function view(w){$('#pEmpty').style.display=w==='empty'?'':'none';$('#pMain').style.display=w==='video'?'':'none';
   $('#mMain').style.display=w==='manga'?'':'none';if(w!=='empty')$('#shelf').style.display='none'}
@@ -815,7 +821,7 @@ async function dlNow(){const c=sideCtx();if(!P||!c)return;const sub=Side.subFor(
   const nm=m.russian+(P.se?` — ${P.se.s} сезон ${P.se.e} серия`:m.year?` (${m.year})`:'')+tag;
   const parts=x.parts||[{url:P.page}];let off=0,r;
   for(let i=0;i<parts.length;i++){const y=parts[i];
-    r=await api('/api/download',{items:[{url:y.url,title:x.parts?`${nm} — часть ${i+1}`:nm,thumb:m.thumb||m.poster||''}],opts:{mode:'video',quality:P.height||'1080',lang,fixed:true,subdir:P.se?m.russian:'',
+    r=await api('/api/download',{items:[{url:y.url,title:x.parts?`${nm} — часть ${i+1}`:nm,thumb:m.thumb||m.poster||''}],opts:{mode:'video',quality:P.height||'1080',lang,fixed:true,alts:x.parts||x.range?[]:(P.found||[]).filter(z=>z.url&&z.url!==y.url&&!z.parts&&!z.range&&(z.score==null||z.score>=(P.found[0].score||0)*0.6)).map(z=>z.url).slice(0,7),subdir:P.se?m.russian:'',
       sub:sub&&{...sub,page:y.url,id:x.parts?'':sub.id,shift:x.parts?-off:sub.shift}}});off+=y.duration||0}
   dlSaid(r)}
 function dlSaid(r){if(!r||r.error)return toast(r?r.error:'Не получилось');toast('Скачиваю'+(Side.sub()?' вместе с субтитрами':'')+' — ход виден во вкладке «Загрузки» вверху');poll()}
@@ -888,6 +894,7 @@ function mShow(){M=Manga.cur;if(!M)return;
   const ok=M.state==='ok';$('#mGo').disabled=!ok;$('#mGo').textContent=Manga.label();
   $('#mMsg').innerHTML=ok?'':(M.state==='load'?'<span class="spin" style="display:inline-block;vertical-align:middle;margin-right:8px"></span>':'')+esc(M.msg);
   if(!$('#mRows').contains(document.activeElement)||document.activeElement.tagName!=='SELECT'||mDrawn!==M.lang+M.state){$('#mRows').innerHTML=Manga.rows();Manga.bind($('#mRows'));mDrawn=M.lang+M.state}
+  Manga.packs($('#mPacks'));
   $('#mDlAllB').textContent=`⬇ Скачать все (${M.chs.length})`;
   const seen=(H.seen||{})['m:'+M.meta.id]||[];
   $('#chs').innerHTML=M.chs.map((c,i)=>`<button data-i="${i}" class="${i===M.ci?'on':''} ${seen.includes(c.k)?'seen':''}" title="${esc((c.vol?'Том '+c.vol+', ':'')+'глава '+c.n+(c.title?': '+c.title:''))}">${esc(c.k)}</button>`).join('');
@@ -897,14 +904,13 @@ function mSaveX(x,leaving){
   let t=histOf(x.id);if(!t){t={id:x.id};H.titles.unshift(t)}Object.assign(t,x,{updated:Date.now()/1000});
   if(x.t>=x.d){const k='m:'+x.id,sn=H.seen[k]=H.seen[k]||[];const z=x.sn||String(x.n);if(!sn.includes(z))sn.push(z)}}
 const mSave=()=>{};                            // the reader saves its own place
-function mSend(list,t){api('/api/manga/download',{title:M.meta.russian,thumb:M.meta.thumb||M.meta.poster,chapters:list}).then(()=>{toast(t);poll()})}
-const mList=l=>l.map(c=>({id:Manga.version(c).id,n:c.n}));
-function mDl(){if(!M||!M.chs.length)return;const c=M.chs[M.ci];mSend(mList([c]),`Глава ${c.n} — в загрузках (папка «Манга/${M.meta.russian}»)`)}
+function mSend(list,t){api('/api/manga/download',Manga.send(list)).then(r=>{toast(r&&r.error?'Не получилось: '+r.error:t);poll()})}
+function mDl(){if(!M||!M.chs.length)return;const c=M.chs[M.ci];mSend([c],`Глава ${c.n} — в загрузках (папка «Манга/${M.meta.russian}»)`)}
 function mDlAll(){if(!M||!M.chs.length)return;
   const from=M.ci>0&&confirm(`Скачать с текущей главы (${M.chs[M.ci].n}) до конца — ${M.chs.length-M.ci} глав?\n\n«Отмена» — выбрать все ${M.chs.length} глав.`)?M.ci:0;
   if(!from&&!confirm(`Скачать все ${M.chs.length} глав из ${M.src.name}? Каждая глава — отдельный файл .cbz.`))return;
-  mSend(mList(M.chs.slice(from)),`В загрузках: ${M.chs.length-from} глав`)}
-Manga.init({toast,last:id=>histOf(id),save:mSaveX,seen:id=>{H.seen=H.seen||{};return [...(H.seen['m:'+id]||[])]},change:()=>mShow(),
+  mSend(M.chs.slice(from),`В загрузках: ${M.chs.length-from} глав`)}
+Manga.init({toast,sendPack:(p,n)=>api('/api/manga/download',p).then(r=>{toast(r&&r.error?'Не получилось: '+r.error:`Скачиваю ${n} — ход виден во вкладке «Загрузки»`);poll()}),last:id=>histOf(id),save:mSaveX,seen:id=>{H.seen=H.seen||{};return [...(H.seen['m:'+id]||[])]},change:()=>mShow(),
   download:l=>{if(l.length<3||confirm(`Скачать ${l.length} глав? Каждая — отдельный файл .cbz.`))mSend(l,l.length>1?`В загрузках: ${l.length} глав`:`Глава ${l[0].n} — в загрузках`)}});
 
 /* ---------- «Новинки» ---------- */

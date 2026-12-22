@@ -50,7 +50,7 @@ tasks.register('copyPy', Sync) {
         include '*.py', 'providers/*.py'
         exclude 'sniffer.py', 'launch.pyw'
     }
-    from(rootProject.projectDir.parentFile) { include 'm.html', 'static/**', 'ru_titles.json', 'ours_*.json'; into 'web' }
+    from(rootProject.projectDir.parentFile) { include 'm.html', 'static/**', 'ru_titles.json', 'ours_*.json', 'channels.json'; into 'web' }
     from('src/main/pyextra')
     into "$buildDir/pysrc"
 }
