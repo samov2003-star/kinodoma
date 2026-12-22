@@ -92,11 +92,9 @@ class ReManga:
     API, SITE = "https://api.remanga.org/api/v2", "https://remanga.org"
 
     def _shape(self, t):
-        c = t.get("cover") or {}
-        pic = lambda *k: next((self.SITE + c[x] if c[x].startswith("/") else c[x] for x in k if c.get(x)), "")
         rate = t.get("avg_rating")
         return _card(self, t["dir"], t.get("main_name"), t.get("secondary_name"), t.get("issue_year"),
-                     (t.get("type") or {}).get("name", ""), pic("mid", "low", "high"), pic("high", "mid"),
+                     (t.get("type") or {}).get("name", ""), "", "",        # its covers open only on its own pages
                      (t.get("another_name") or "").split(" / "), status=(t.get("status") or {}).get("name", ""),
                      score=float(rate) if re.fullmatch(r"[\d.]+", str(rate or "")) else None)
 

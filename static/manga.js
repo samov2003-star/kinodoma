@@ -12,7 +12,7 @@ const Manga = (() => {
   const pref = v => {try {if (v) localStorage.setItem('mlang', v);return localStorage.getItem('mlang') || 'ru'} catch (e) {return 'ru'}};
   const chn = n => n + (n % 10 === 1 && n % 100 !== 11 ? ' глава' : n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20) ? ' главы' : ' глав');
   let A = {}, M = null;
-  const has = (s, l) => (s.langs || []).includes(l), N = l => LN[l] || l;
+  const has = (s, l) => (s.langs || []).includes(l), N = l => {if (!LN[l]) {try {LN[l] = new Intl.DisplayNames(['ru'], {type: 'language'}).of(l)} catch (e) {}if (LN[l]) LN[l] = LN[l][0].toUpperCase() + LN[l].slice(1)}return LN[l] || l};
 
   async function open(a) {
     const my = M = {meta: {...a, cat: 'manga'}, sources: [], src: null, lang: '', chs: [], ci: 0, pg: 0, group: '', state: 'load', msg: 'Ищу главы на восьми сайтах…'};A.change();
@@ -53,8 +53,9 @@ const Manga = (() => {
     if (k < 0 && isFinite(n)) for (let i = 0; i < chs.length; i++) if (+chs[i].n <= +n) k = i;return k}
 
   const here = () => {const c = M.chs[M.ci];return c ? {n: c.n, vol: c.vol, t: M.pg + 1, d: 0, lang: M.lang, group: M.group} : null};
-  async function setLang(l) {pref(l);const h = here(), was = Reader.isOpen();if (was) Reader.busy('Ищу главы: ' + N(l));const ok = await load(l, h && {...h, lang: '', group: ''});if (was) read(M.ci, M.pg);return ok}
-  async function setSource(i) {const s = M.sources[i], was = Reader.isOpen();if (!s) return;const h = here();if (was) Reader.busy(s.name);await load(has(s, M.lang) ? M.lang : s.langs[0], h && {...h, group: ''}, s);if (was) read(M.ci, M.pg)}
+  const fresh = (c, was) => {if (!c && !was && M && M.cont) {M.cont = false;A.change()}};      // nothing was read yet: the button must not say "continue"
+  async function setLang(l) {pref(l);const h = here(), was = Reader.isOpen(), c = M.cont;if (was) Reader.busy('Ищу главы: ' + N(l));const ok = await load(l, h && {...h, lang: '', group: ''});fresh(c, was);if (was) read(M.ci, M.pg);return ok}
+  async function setSource(i) {const s = M.sources[i], was = Reader.isOpen();if (!s) return;const h = here(), c = M.cont;if (was) Reader.busy(s.name);await load(has(s, M.lang) ? M.lang : s.langs[0], h && {...h, group: ''}, s);fresh(c, was);if (was) read(M.ci, M.pg)}
   const srcs = () => M.sources.map((s, i) => ({s, i})).filter(x => has(x.s, M.lang));
   const forReader = () => ({langs: A.simple ? [] : langs().map(l => [l, N(l)]), lang: M.lang, sources: A.simple ? [] : srcs().map(({s, i}) => ({name: s.name, count: s['n:' + M.lang], on: s === M.src, i}))});
   function panel() {if (Reader.isOpen()) Reader.update(forReader())}

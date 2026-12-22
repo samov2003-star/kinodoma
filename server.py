@@ -25,6 +25,11 @@ LOG = DATA / "log.txt"
 if sys.stdout is None or sys.stderr is None:          # started with pythonw (no console)
     _f = open(LOG, "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = _f
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")               # a log line in Russian must never break an answer
+    except Exception:
+        pass
 
 if MOBILE or FROZEN:
     import selfupdate                                  # noqa: E402

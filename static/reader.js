@@ -63,6 +63,7 @@ const Reader = (() => {
   #rdr .msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:30px;z-index:1}#rdr .msg div{max-width:440px}#rdr .msg button{margin:14px 4px 0}
   #rdr .spin2{display:inline-block;width:26px;height:26px;border-radius:50%;border:3px solid #8b5cff55;border-top-color:#ff3dce;animation:rsp .8s linear infinite}@keyframes rsp{to{transform:rotate(1turn)}}
   @media(max-width:620px){#rdr .bar{padding-left:10px;padding-right:10px;gap:8px}#rdr .bot .w{display:none}#rdr .no{min-width:62px}}
+  #rdr.easy .bot{justify-content:space-between}#rdr.easy .bot input{display:none}#rdr.easy .bot .w{display:inline}#rdr.easy .bot button{white-space:nowrap;min-height:52px;font-size:17px}
   @media(prefers-reduced-motion:reduce){#rdr *{transition:none!important}}`;
 
   function build() {
@@ -71,14 +72,14 @@ const Reader = (() => {
     el.innerHTML = `<div class="scr" tabindex="0"></div><div class="dimmer"></div><div class="mini"></div>
       <div class="bar top"><button class="ic" data-a="close" aria-label="Закрыть" title="Закрыть (Esc)">←</button><div class="ti"><b></b><span></span></div>
         <button class="ic" data-a="list" aria-label="Список глав" title="Главы">☰</button>
-        <button class="ic adv" data-a="set" aria-label="Настройки" title="Настройки">⚙</button>
+        <button class="ic setb" data-a="set" aria-label="Настройки" title="Настройки">⚙</button>
         <button class="ic pc" data-a="full" aria-label="На весь экран" title="На весь экран (F)">⛶</button></div>
       <div class="bar bot"><button data-a="prev" aria-label="Предыдущая глава" title="Предыдущая глава">◀<span class="w"> Глава</span></button>
         <input type="range" min="1" value="1" aria-label="Страница"><div class="no"></div>
         <button data-a="next" aria-label="Следующая глава" title="Следующая глава"><span class="w">Глава </span>▶</button></div>
       <div class="pan"></div>`;
     document.body.appendChild(el);box = $$('.scr');
-    if (A.simple) $$('.adv').remove();
+    if (A.simple) {$$('.setb').remove();el.classList.add('easy')}
     if (A.phone) $$('.pc').remove();
     el.addEventListener('click', e => {const b = e.target.closest('[data-a]');if (b) act(b.dataset.a, b)});
     const r = $$('input[type=range]');
@@ -126,7 +127,7 @@ const Reader = (() => {
 
   function look() {
     const c = BG[bg] || BG.dark;el.style.setProperty('--rbg', c[0]);el.style.setProperty('--rfg', c[1]);el.style.setProperty('--rgap', gap + 'px');
-    $$('.dimmer').style.opacity = dim / 100;el.classList.toggle('paged', mode !== 'strip');const s = $$('.strip');if (s) s.style.width = width + '%'}
+    $$('.dimmer').style.opacity = dim / 100;el.classList.toggle('paged', mode !== 'strip');const s = $$('.strip');if (s) s.style.width = width * zoom + '%'}
 
   async function pagesOf(ci) {
     const c = B.chapters[ci], ver = version(c);
@@ -161,7 +162,7 @@ const Reader = (() => {
 
   function draw() {if (!segs.length) return;const s = seg();
     if (mode === 'strip') {
-      segs.length = 0;segs.push(s);box.innerHTML = '';const st = document.createElement('div');st.className = 'strip';st.style.width = width + '%';box.appendChild(st);
+      segs.length = 0;segs.push(s);box.innerHTML = '';const st = document.createElement('div');st.className = 'strip';zoom = 1;st.style.width = width + '%';box.appendChild(st);
       if (s.ci > 0) st.appendChild(brk(`<button data-a="prevEnd">◀ ${esc(chName(B.chapters[s.ci - 1]))}</button>`));
       s.pages.forEach((_, i) => st.appendChild(page(s, i, Math.abs(i - B.pg) > 3)));tail(st);
       box.scrollTop = 0;pins = {c: s.ci, i: B.pg};pin();const my = pins;setTimeout(() => {if (pins === my) pins = null}, 6000)
@@ -214,6 +215,11 @@ const Reader = (() => {
     if (i >= s.pages.length) return chapter(1);goto(i)}
   function chapter(d) {if (B.ci + d < 0 || B.ci + d > last()) return A.toast && A.toast(d > 0 ? 'Это последняя глава' : 'Это первая глава');read(B.ci + d, 0)}
   function setZoom(z, x, y) {
+    if (mode === 'strip' && A.phone) {     // the strip gets wider than the screen and can be moved with a finger
+      z = Math.max(1, Math.min(3, z));const st = $$('.strip');if (!st || z === zoom) return;x = x ?? innerWidth / 2;y = y ?? innerHeight / 2;
+      const k = z / zoom, r = st.getBoundingClientRect(), fx = (x - r.left) / r.width, l = box.scrollLeft, t = (box.scrollTop + y) * k - y, p = document.elementsFromPoint(x, y).find(q => q.classList.contains('pg')), pr = p && p.getBoundingClientRect(), fy = pr && (y - pr.top) / pr.height;
+      pins = null;zoom = z;st.style.width = width * z + '%';box.scrollLeft = l + st.getBoundingClientRect().left + fx * r.width * k - x;box.scrollTop = t;
+      if (p) {const q = p.getBoundingClientRect();box.scrollTop += q.top + fy * q.height - y}return}
     if (mode === 'strip') {const i = WIDTHS.findIndex(w => w >= width);width = WIDTHS[Math.max(0, Math.min(WIDTHS.length - 1, i + (z > zoom ? 1 : -1)))];put('width', width);keep(look);if (sideOn === 'set') side('set');return}
     z = Math.max(1, Math.min(4, z));const k = z / zoom, l = (box.scrollLeft + (x ?? innerWidth / 2)) * k - (x ?? innerWidth / 2), t = (box.scrollTop + (y ?? innerHeight / 2)) * k - (y ?? innerHeight / 2);
     zoom = z;$$('.sheet2')?.style.setProperty('--z', z);box.scrollLeft = l;box.scrollTop = t}
@@ -229,7 +235,7 @@ const Reader = (() => {
     const D = e => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
     box.addEventListener('touchstart', e => {moved = false;if (e.touches.length === 2) {pinch = {d: D(e), z: zoom, w: width};s = null} else if (e.touches.length === 1) s = {x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), l: box.scrollLeft}}, {passive: true});
     box.addEventListener('touchmove', e => {
-      if (pinch && e.touches.length === 2) {e.preventDefault();const k = D(e) / pinch.d, x = (e.touches[0].clientX + e.touches[1].clientX) / 2, y = (e.touches[0].clientY + e.touches[1].clientY) / 2;moved = true;if (mode !== 'strip') setZoom(pinch.z * k, x, y)}
+      if (pinch && e.touches.length === 2) {e.preventDefault();const k = D(e) / pinch.d, x = (e.touches[0].clientX + e.touches[1].clientX) / 2, y = (e.touches[0].clientY + e.touches[1].clientY) / 2;moved = true;if (mode !== 'strip' || A.phone) setZoom(pinch.z * k, x, y)}
       else if (s && Math.hypot(e.touches[0].clientX - s.x, e.touches[0].clientY - s.y) > 12) moved = true}, {passive: false});
     box.addEventListener('touchend', e => {if (pinch) {if (!e.touches.length) pinch = null;return}
       if (!s || mode === 'strip' || zoom > 1.02) return;const t = e.changedTouches[0], dx = t.clientX - s.x, dy = t.clientY - s.y;
@@ -240,9 +246,9 @@ const Reader = (() => {
       const go = () => {tapT = 0;const x = e.clientX / innerWidth;
         if (mode === 'strip' || x > .33 && x < .67) {barsOn() ? bars(false) : wake();return}
         step((x > .5 ? 1 : -1) * (dir === 'rtl' ? -1 : 1))};
-      if (mode === 'strip') return go();
-      if (tapT) {clearTimeout(tapT);tapT = 0;setZoom(zoom > 1.02 ? 1 : 2.2, e.clientX, e.clientY);return}
-      const mid = e.clientX / innerWidth;if (mid > .33 && mid < .67 || zoom > 1.02) tapT = setTimeout(go, 260);else go()});
+      if (mode === 'strip' && !A.phone) return go();
+      if (tapT) {clearTimeout(tapT);tapT = 0;setZoom(zoom > 1.02 ? 1 : mode === 'strip' ? 1.8 : 2.2, e.clientX, e.clientY);return}
+      const mid = e.clientX / innerWidth;if (mode === 'strip' || mid > .33 && mid < .67 || zoom > 1.02) tapT = setTimeout(go, 260);else go()});
     box.addEventListener('wheel', e => {if (e.ctrlKey) {e.preventDefault();setZoom(zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY);return}
       if (mode === 'strip') return;const more = e.deltaY > 0 ? box.scrollTop + box.clientHeight < box.scrollHeight - 2 : box.scrollTop > 1;if (more) return;
       e.preventDefault();if (Date.now() - wheelT < 260) return;wheelT = Date.now();step(e.deltaY > 0 ? 1 : -1)}, {passive: false})}

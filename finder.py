@@ -23,7 +23,7 @@ import yt_dlp
 
 from providers import UA, http_json, norm
 
-BAD = re.compile(r"трейлер|trailer|тизер|teaser|обзор|review|разбор|реакци|reaction|факты|отрывок|сцена|scene|"
+BAD = re.compile(r"скрытый смысл|смысл фильма|правда о|теория|трейлер|trailer|тизер|teaser|обзор|review|разбор|реакци|reaction|факты|отрывок|сцена|scene|"
                  r"клип|music|музык|ost\b|саундтрек|soundtrack|asmr|пародия|parody|прикол|приколы|киногрех|"
                  r"breakdown|explained|все ляпы|ляпы|интервью|interview|making of|за кадром|как снимали|"
                  r"short|shorts|tiktok|игрофильм|gameplay|прохождение|аудиокниг|audiobook|караоке|"
@@ -189,6 +189,30 @@ def playable(url):
 _pool = ThreadPoolExecutor(8)
 
 
+REACT = re.compile(r"реакци|reaction|смотрю впервые|смотрим вместе|watch ?-?along|first time watching", re.I)
+
+
+def _judge(items):
+    """What only the opened page tells: reaction videos are dropped, a film shot on a phone (upright picture) goes last."""
+    out = []
+    for x in items:
+        i = cached_info((x.get("parts") or [x])[0]["url"]) or {}
+        if REACT.search((i.get("title") or "") + " " + (i.get("description") or "")[:1500] + " " + (i.get("uploader") or "")):
+            continue
+        w, h = i.get("width") or 0, i.get("height") or 0
+        if w and h and h > w and not x.get("upright"):
+            x = dict(x, upright=True, score=x["score"] - 60)
+        out.append(x)
+    return sorted(out, key=lambda x: -x["score"])
+
+
+def _guess_len(items):
+    """Length of the film when the catalog did not tell it: the one that most different uploads agree on."""
+    ds = [x["duration"] for x in items if x["duration"] >= 60 * 60]
+    best = max(ds, key=lambda d: (sum(abs(o - d) <= d * .04 for o in ds), d), default=0)
+    return best if sum(abs(o - best) <= best * .04 for o in ds) >= 2 else 0
+
+
 def _verify(items, keep=8, limit=6):
     """Drop candidates that do not open. YouTube is not checked (it always opens here).
     A check still running after `limit` seconds counts as "opens" (the player tries the next one if not)."""
@@ -253,7 +277,7 @@ def _short_titles(title):
 
 
 def _has_title(vt, titles):
-    v = " " + norm(vt) + " "
+    v = " " + norm(re.sub(r"#\S+", " ", vt)) + " "      # "… #матрица" is about something else
     for t in titles:
         t = norm(t)
         if t and (" " + t + " ") in v:
@@ -420,18 +444,20 @@ PART_RE = re.compile(r"(?<!\d)(\d)\s*(?:-?я\s*)?(?:серия|часть|part)|
 def find_film(title, year=None, orig=None, runtime=None, no_cam=True, lang=None, olang=None, otitle=None):
     """Whole film (or its parts). runtime in minutes, if known. lang: sound in this language instead of Russian
     (olang = the film's own language, otitle = its own title)."""
-    key = f"film2:{title}:{year}:{orig}" + (f":{lang}" if lang else "")     # film2: scores changed (exact year)
+    # film3: scores changed; a search made without the length is not reused once the length is known
+    key = f"film3:{title}:{year}:{orig}" + (f":{lang}" if lang else "") + ("" if runtime else ":nolen")
     with _lock:
         hit = _cache.get(key)
     if hit and time.time() - hit[0] < (DISK_TTL if hit[1] else TTL):    # "not found" is retried after TTL
-        return _pick(hit[1], no_cam)
+        return _pick(_judge(hit[1]), no_cam)
     titles = [t for t in (title, orig, otitle) if t]
     queries = [f"{title} {year or ''} фильм".strip()]
     if orig and norm(orig) != norm(title):
         queries.append(f"{orig} {year or ''} full movie".strip())
     found = _search(_lang_queries(title, orig, otitle, year, lang, olang), ya_n=3) if lang else \
         _search(queries, ya_pages=(0, 1, 2), ya_n=1)
-    rt = (runtime or 0) * 60
+    rt = (runtime or 0) * 60 or _guess_len([x for x in found if not BAD.search(x["title"]) and _has_title(x["title"], titles)
+                                            and not PART_RE.search(x["title"])])
     good = []
     for x in found:
         if BAD.search(x["title"]) or not _has_title(x["title"], titles):
@@ -447,8 +473,10 @@ def find_film(title, year=None, orig=None, runtime=None, no_cam=True, lang=None,
         part = PART_RE.search(x["title"])
         if rt:
             ratio = d / rt
-            if 0.85 <= ratio <= 1.3:
+            if 0.93 <= ratio <= 1.07:
                 s += 50
+            elif 0.85 <= ratio <= 1.3:
+                s += 32
             elif part and 0.3 <= ratio < 0.85:
                 s += 35
             elif d >= 50 * 60 and 0.8 <= ratio <= 1.45:
@@ -509,8 +537,9 @@ def find_film(title, year=None, orig=None, runtime=None, no_cam=True, lang=None,
                 continue            # lone "2 серия" is useless
         used.add(x["url"])
         out.append(x)
-    out = _verify_lang([x for x in out if x["score"] >= 50], lang) if lang else \
+    out = _verify_lang([x for x in out if x["score"] >= 40], lang) if lang else \
         _verify([x for x in out if x["score"] >= 30])[:14]
+    out = _judge(out)
     _store(key, out)
     return _pick(out, no_cam)
 

@@ -437,8 +437,7 @@ def suggest(q, adult=False, limit=16):
         return (0 if main & set(qk) else 1 if names & set(qk) else 2 if any(n.startswith(k) for n in main for k in qk if n and k) else
                 3 if any(k in n for n in main for k in qk if n and k) else 4, -len(m["on"]))
     out.sort(key=rank)
-    if any(rank(m)[0] < 4 for m in out):
-        out = [m for m in out if rank(m)[0] < 4 or m["src"] in ("lib", "md")]       # sites that answer with anything at all
+    out = [m for m in out if rank(m)[0] < 4 or m["src"] in ("lib", "md", "rm")]     # others answer with anything at all
     out = out[:limit]
     md_covers(out)
     for m in out:

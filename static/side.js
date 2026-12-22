@@ -95,8 +95,8 @@ const Side = (() => {
       + (src ? `<h5>Источник видео</h5>${src}` : '')
       + ((c.heights || []).length > 1 ? `<h5>Качество</h5>${seg('q', [...(c.auto ? [[0, 'Авто']] : []), ...hs(c.heights).map(h => [h, h + 'p'])], c.height || 0)}` : '')
       + `<h5>Скорость</h5>${seg('rate', [[0.75, '0,75'], [1, '1'], [1.25, '1,25'], [1.5, '1,5'], [2, '2']], rate)}
-      <h5>Таймер сна</h5>${seg('sleep', [[0, 'Нет'], [30, '30 мин'], [60, '1 час'], ...(c.e ? [['end', 'Конец серии']] : [])], sleepEnd ? 'end' : sleepAt ? (sleepAt - Date.now() > 31 * 60000 ? 60 : 30) : 0)}<h5>Ещё</h5>`
-      + (c.canDl ? `<button class="o" data-x="dl">⬇ Скачать ${c.e ? 'эту серию' : 'фильм'}<small>${esc([c.audio === false ? '' : (AL.find(a => a[0] === (c.al || 'ru')) || [])[1], sub ? 'субтитры: ' + (sub === 'ru' ? 'русские' : 'английские') : 'без субтитров'].filter(Boolean).join(' · '))}</small></button>` : '')
+      <h5>Таймер сна</h5>${seg('sleep', [[0, 'Нет'], [30, '30 мин'], [60, '1 час'], ...(c.e ? [['end', c.film ? 'Конец фильма' : 'Конец серии']] : [])], sleepEnd ? 'end' : sleepAt ? (sleepAt - Date.now() > 31 * 60000 ? 60 : 30) : 0)}<h5>Ещё</h5>`
+      + (c.canDl ? `<button class="o" data-x="dl">⬇ Скачать ${c.e && !c.film ? 'эту серию' : 'фильм'}<small>${esc([c.audio === false ? '' : (AL.find(a => a[0] === (c.al || 'ru')) || [])[1], sub && !(L && !list.length) ? 'субтитры: ' + (sub === 'ru' ? 'русские' : 'английские') : sub ? 'субтитров нет' : 'без субтитров'].filter(Boolean).join(' · '))}</small></button>` : '')
       + (document.pictureInPictureEnabled && !A.phone ? '<button class="o" data-x="pip">⧉ Маленькое окно поверх других</button>' : '')
       + (A.web && !c.local ? '<button class="o" data-x="web">🔎 Поискать на других сайтах</button>' : '');
     el.scrollTop = top;bind(el);
@@ -109,6 +109,8 @@ const Side = (() => {
       else if (k === 'subf') b.onchange = () => {S.i[lg()] = +b.value;show()}})}
   function open() {on = true;el.classList.add('on');draw();if (v.readyState > 0) load()}
   function close() {on = false;el.classList.remove('on')}
+
+  document.addEventListener('pointerdown', e => {if (on && !A.phone && !(A.btn && A.btn.contains(e.target)) && !e.target.closest('#side,#sideB,[onclick*="Side.toggle"]')) close()});
 
   return {
     init(a) {A = a;v = a.video;el = document.createElement('aside');el.id = 'side';a.box.appendChild(el);

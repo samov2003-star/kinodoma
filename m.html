@@ -109,7 +109,7 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
 /* reader */
   background:linear-gradient(#000d,#0000);transition:opacity .25s}
 .rend{padding:24px 16px 60px;display:grid;gap:10px}
-#toast{position:fixed;left:16px;right:16px;bottom:calc(24px + var(--sb));z-index:60;background:var(--panel2);border:1px solid var(--line2);
+#toast{position:fixed;left:16px;right:16px;bottom:calc(24px + var(--sb));z-index:9000;background:var(--panel2);border:1px solid var(--line2);
   border-radius:var(--r);padding:14px 18px;font-size:16px;text-align:center;opacity:0;transform:translateY(20px);transition:.25s;pointer-events:none}
 #toast.on{opacity:1;transform:none}
 .empty{color:var(--mute);text-align:center;padding:30px 10px}
@@ -172,7 +172,7 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
 <div id="toast"></div>
 
 <script src="/static/hls.min.js"></script>
-<script src="/static/side.js?v=2"></script><script src="/static/reader.js?v=3"></script><script src="/static/manga.js?v=2"></script>
+<script src="/static/side.js?v=3"></script><script src="/static/reader.js?v=4"></script><script src="/static/manga.js?v=3"></script>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -194,7 +194,7 @@ function render(){const id=STACK[STACK.length-1];document.querySelectorAll('.vie
   if(id==='vHome')loadHome();window.scrollTo(0,id==='vTitle'?0:window.scrollY)}
 function back(){if(Reader.back())return true;if(Side.isOpen()){Side.close();return true}if($('#sheet').classList.contains('on')){closeSheet();return true}
   if(STACK.length<=1){if($('#q').value){clearQ();return true}return false}
-  const id=STACK.pop();if(id==='vPlayer'){saveProgress();stopVideo()}if(STACK.length===1)clearQ();render();
+  const id=STACK.pop();if(id==='vPlayer'){saveProgress();stopVideo()}render();
   if(STACK[STACK.length-1]==='vTitle')refreshTitle();return true}
 window.appBack=()=>back();                            // Android "Back"
 window.appPause=()=>{saveProgress();mSave()};         // app sent to background
@@ -259,19 +259,20 @@ async function doSearch(){const q=$('#q').value.trim(),my=++sN;
   if(q.length<2){$('#results').innerHTML='';$('#rows').style.display='';return}
   $('#rows').style.display='none';$('#results').innerHTML='<div class="empty"><span class="spin"></span>Ищу…</div>';
   const r=await api(`/api/suggest?cat=${CAT}&q=${enc(q)}`);if(my!==sN)return;
-  const clean=x=>(Array.isArray(x)?x:[]).filter(a=>!a.adult&&!/\b(sex|porn|xxx|erotic|hentai)\b|эрот|секс|порно|хентай/i.test((a.russian||'')+' '+(a.name||'')));
-  let items=clean(r),other='';
-  if(!items.length)for(const c of ['film','series','anime','manga']){if(c===CAT)continue;   // nothing here: look in the other sections
+  let hid=0;const bad=!Array.isArray(r),A18=DL&&SET.adult;const clean=x=>(Array.isArray(x)?x:[]).filter(a=>A18||!a.adult&&!/\b(sex|porn|xxx|erotic|hentai)\b|эрот|секс|порно|хентай/i.test((a.russian||'')+' '+(a.name||'')));
+  let items=clean(r),other='';hid=DL&&!bad?r.length-items.length:0;
+  if(!items.length&&!hid&&!bad)for(const c of ['film','series','anime','manga']){if(c===CAT)continue;   // nothing here: look in the other sections
     const x=clean(await api(`/api/suggest?cat=${c}&q=${enc(q)}`));if(my!==sN)return;
     if(x.length){items=x.map(a=>({...a,cat:a.cat||c}));other=c;break}}
   const total=items.length;items=items.filter(fo);
   const vsBtn=`<button class="vs" onclick="vidSearch()">🔎 Искать «${esc(q)}» прямо на видеосайтах</button>`;
-  if(!items.length){$('#results').innerHTML=`<div class="empty" style="padding:16px 4px">${total?`${KFS[CAT]?'С таким видом':'Среди '+(ORIG==='ru'?'наших':'зарубежных')} не нашлось — выберите «Все».`:'В каталоге фильмов такого нет. Ищу прямо на видеосайтах…'}</div>`+(total?vsBtn:'')+'<div id="vsr"></div>';
-    if(!total&&CAT!=='manga'&&CAT!=='anime')vidSearch();return}
+  const hidB=hid?`<button class="vs" onclick="show18(this)">Скрыто 18+: ${hid} — показать</button>`:'';
+  if(!items.length){$('#results').innerHTML=`<div class="empty" style="padding:16px 4px">${bad?'Поиск сейчас не ответил — попробуйте ещё раз через минуту.':hid?'Подходящее есть, но с пометкой 18+.':total?`${KFS[CAT]?'С таким видом':'Среди '+(ORIG==='ru'?'наших':'зарубежных')} не нашлось — выберите «Все».`:'В каталоге фильмов такого нет. Ищу прямо на видеосайтах…'}</div>`+hidB+(total?vsBtn:'')+'<div id="vsr"></div>';
+    if(!total&&!hid&&!bad&&CAT!=='manga'&&CAT!=='anime')vidSearch();return}
   const lw=x=>String(x||'').toLowerCase().replace(/ё/g,'е'),qw=lw(q).split(/[^a-zа-я0-9]+/).filter(w=>w.length>2);
   const exact=items.some(a=>qw.every(w=>lw((a.russian||'')+' '+(a.name||'')).includes(w)));   // a catalog title has all the words
   const auto=!exact&&qw.length>=2&&(CAT==='film'||CAT==='series');
-  $('#results').innerHTML=(auto?'<div id="vsr"></div>':'')+(other?`<div class="empty" style="padding:4px 4px 12px;text-align:left">Нашлось в разделе «${CATN[other]}»:</div>`:'')+items.map((a,i)=>`<div class="it" data-i="${i}">${img(a.thumb||a.poster)}<div><div class="t">${esc(a.russian||a.name)}</div>
+  $('#results').innerHTML=hidB+(auto?'<div id="vsr"></div>':'')+(other?`<div class="empty" style="padding:4px 4px 12px;text-align:left">Нашлось в разделе «${CATN[other]}»:</div>`:'')+items.map((a,i)=>`<div class="it" data-i="${i}">${img(a.thumb||a.poster)}<div><div class="t">${esc(a.russian||a.name)}</div>
     <div class="m">${esc([a.year,a.kind].filter(Boolean).join(' · '))}</div>${a.name&&a.name!==a.russian?`<div class="m">${esc(a.name)}</div>`:''}</div></div>`).join('')+(!auto&&(CAT==='film'||CAT==='series')?vsBtn+'<div id="vsr"></div>':'');
   if(auto)vidSearch(true);
   $('#results').querySelectorAll('.it').forEach(el=>el.onclick=()=>openAny({...items[+el.dataset.i],cat:items[+el.dataset.i].cat||CAT}))}
@@ -309,7 +310,7 @@ function refreshTitle(){if(M&&!T){mShow();return}
   if(!T)return;if(T.kind==='series')fillSeason(T.se?T.se.s:T.s0);if(T.kind==='anime')fillAnimeEps();
   if(T.kind==='film'){const l=histOf(T.meta.id);if(l&&l.t>5&&!(l.d&&l.t>l.d*0.97))playLabel('▶ Продолжить с '+dur(l.t))}}
 
-function okSaved(t,runtime,ep){if(!t||!t.d||!runtime||t.part)return true;const r=t.d/(runtime*60);return ep?r>0.5&&r<1.7:r>0.75&&r<1.45}
+function okSaved(t,runtime,ep){if(!t||!t.d||!runtime||t.part)return true;const r=t.d/(runtime*60);return ep?r>0.8&&r<1.4:r>0.85&&r<1.3}
 const shortT=t=>{t=String(t||'').split(/\s+[|•]\s+|\s*—?\s*Видео от\s/)[0].trim();return t.length>70?t.slice(0,68)+'…':t};
 /* plain search on the video sites, for videos the catalogs do not know (titles given by the uploader) */
 async function vidSearch(top){const q=$('#q').value.trim(),my=sN;if(q.length<2)return;
@@ -374,7 +375,7 @@ async function loadAnimeEps(resume){const my=T,vr=T.variants[T.vi];status('<span
   T.aeps=eps;let n=eps[0].n,t=0;const ri=resume?eps.findIndex(e=>String(e.n)===String(resume.n)):-1;
   if(ri>=0){const done=resume.d&&resume.t>resume.d*0.92;if(done&&ri<eps.length-1){n=eps[ri+1].n}else{n=resume.n;t=done?0:resume.t}}
   T.start={n,t};fillAnimeEps();status(`${eps.length} серий · ${esc(vr.dub)}`);
-  playLabel(ri>=0?(t>5?`▶ Продолжить: ${n} серия`:`▶ Смотреть ${n} серию`):'▶ Смотреть 1 серию')}
+  playLabel(/фильм/i.test(T.meta.kind||'')?(ri>=0&&t>5?'▶ Продолжить':'▶ Смотреть'):ri>=0?(t>5?`▶ Продолжить: ${n} серия`:`▶ Смотреть ${n} серию`):'▶ Смотреть 1 серию')}
 function fillAnimeEps(){if(!$('#eps')||!T.aeps)return;const vr=T.variants[T.vi],seen=(H.seen||{})[vr.provider+':'+vr.pid]||[];
   $('#eps').innerHTML=T.aeps.map(e=>`<button data-n="${esc(e.n)}" class="${seen.includes(String(e.n))?'seen':''} ${T.ep&&String(T.ep.n)===String(e.n)?'on':''}">${esc(e.n)}</button>`).join('');
   $('#eps').querySelectorAll('button').forEach(b=>b.onclick=()=>playAnime(b.dataset.n,0))}
@@ -584,7 +585,7 @@ function sideCtx(){
     base:x.offset&&x.range?x.offset:-prev,total:x.parts?x.duration:x.range?(m.runtime||0)*60:0,
     sources:p.list&&p.list.length?p.list.map(y=>({label:[y.site||'Как в прошлый раз',y.duration?dur(y.duration):'',y.parts?y.parts.length+' части':''].filter(Boolean).join(' · '),
       sub:shortT(y.title)+(y.lang?(y.sure?' · язык указан':' · язык не указан'):'')})):null,src:p.i,
-    dubs:ep?T.variants.map(y=>y.dub):null,dub:T.vi,heights:ep?ep.qualities.map(Number):p.heights||[],height:ep?+p.q:p.split?p.lvl:p.height,auto:!ep&&p.split,canDl:!!(ep||p.page)}}
+    dubs:ep?T.variants.map(y=>y.dub):null,dub:T.vi,heights:ep?ep.qualities.map(Number):p.heights||[],height:ep?+p.q:p.split?p.lvl:p.height,auto:!ep&&p.split,canDl:!!(ep||p.page),film:!p.se&&/фильм/i.test(T.meta.kind||'')}}
 function langRow(){const b=$('#tLang');if(!DL||!T||!T.kind&&T.cat==='manga'){b.innerHTML='';return}const c=sideCtx();if(!c)return;b.innerHTML=Side.rows(c);Side.bind(b)}
 async function setAudio(al){if(!T||sideCtx().al===al&&!$('#pmsg').innerHTML&&T.found!==null&&(T.found||[]).length)return;
   const my=T,m=T.meta,play=inPlayer(),prev=T.al||'ru',name={ru:'по-русски',en:'на английском',orig:'в оригинале'}[al];
@@ -617,9 +618,13 @@ Side.init({video:v,box:$('#vPlayer'),phone:true,line:-3,ctx:sideCtx,setAudio,row
 
 /* ---------- menu ---------- */
 var SET={};
+async function show18(b){if(!b._ask){b._ask=1;b.textContent='Мне есть 18 лет — показать';return}
+  await api('/api/settings',{adult:true});SET=await api('/api/settings');doSearch()}
+async function set18(){await api('/api/settings',{adult:!SET.adult});SET=await api('/api/settings');closeSheet();toast(SET.adult?'18+ в поиске показывается':'18+ в поиске скрыто')}
 async function openMenu(){SET=await api('/api/settings');
   $('#sheet').innerHTML=`<h4>Настройки</h4>
     <button class="opt" onclick="setCam()">Экранки в поиске: ${SET.no_cam!==false?'скрыты':'показываются'}<small>Экранка — фильм, снятый камерой в кинотеатре: плохая картинка и звук</small></button>
+    ${DL&&SET.adult?'<button class="opt" onclick="set18()">Скрыть 18+ в поиске</button>':''}
     <button class="opt" onclick="updYt()">Обновить поиск видео<small>Обновляется само раз в 2 дня</small></button>
     <div class="dim small" style="margin-top:10px">Кино дома · всё работает на телефоне, без компьютера</div>`;
   $('#sheet').classList.add('on');$('#shade').classList.add('on')}

@@ -229,7 +229,8 @@ def suggest(q, want="film", limit=8):
         if len(res) >= limit:
             break
     res = add_russian(res[:limit])
-    _cache[key] = res
+    if all(RU.get(x["id"]) or x["id"] in _ru_miss for x in res):    # Wikidata busy: Russian names are asked again next time
+        _cache[key] = res
     return res
 
 

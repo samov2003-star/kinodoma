@@ -59,7 +59,7 @@ def _search(q, limit, adult=False):
     return [_shape(a) for a in (r.get("data") or {}).get("animes") or []]
 
 
-def suggest(q, limit=8, adult=False):
+def suggest(q, limit=24, adult=False):
     """Search tolerant to approximate names: wrong keyboard layout, typos at the end."""
     q = re.sub(r"\s+", " ", q).strip()
     if len(q) < 2:
@@ -84,7 +84,7 @@ def suggest(q, limit=8, adult=False):
                     res.append(a)
         except Exception:
             continue
-        if len(res) >= limit:
+        if len(res) >= 8:
             break
     res = res[:limit]
     _cache[key] = res
