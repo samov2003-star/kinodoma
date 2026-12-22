@@ -72,6 +72,27 @@ def _claim_str(ent, prop):
     return ""
 
 
+LANG_Q = {"Q1860": "en", "Q7737": "ru", "Q150": "fr", "Q188": "de", "Q652": "it", "Q1321": "es", "Q5287": "ja", "Q9176": "ko",
+          "Q7850": "zh", "Q9192": "zh", "Q9186": "zh", "Q727694": "zh", "Q1568": "hi", "Q256": "tr", "Q809": "pl", "Q8798": "uk",
+          "Q9056": "cs", "Q9027": "sv", "Q9035": "da", "Q9043": "no", "Q25167": "no", "Q1412": "fi", "Q7411": "nl", "Q5146": "pt",
+          "Q9168": "fa", "Q13955": "ar", "Q9217": "th", "Q9288": "he"}
+LANG_EN = {"English": "en", "Russian": "ru", "French": "fr", "German": "de", "Italian": "it", "Spanish": "es", "Japanese": "ja",
+           "Korean": "ko", "Chinese": "zh", "Hindi": "hi", "Turkish": "tr", "Polish": "pl", "Ukrainian": "uk", "Czech": "cs",
+           "Swedish": "sv", "Danish": "da", "Norwegian": "no", "Finnish": "fi", "Dutch": "nl", "Portuguese": "pt"}
+
+
+def _original(ent):
+    """(the film's own language, its title in that language) from Wikidata P364 / P1476."""
+    langs = [LANG_Q[q] for q in _claim_ids(ent, "P364") if q in LANG_Q]
+    for c in ent.get("claims", {}).get("P1476", []):
+        v = (c.get("mainsnak", {}).get("datavalue") or {}).get("value")
+        if isinstance(v, dict) and v.get("text"):
+            lg = (v.get("language") or "").split("-")[0]
+            if not langs or lg == langs[0]:
+                return langs[0] if langs else (lg if lg in LANG_Q.values() else None), v["text"]
+    return langs[0] if langs else None, None
+
+
 def _year(ent):
     for prop in ("P577", "P580"):
         for c in ent.get("claims", {}).get(prop, []):
@@ -229,7 +250,7 @@ def _tvmaze(imdb):
         except Exception:
             pass
         return {"eps": eps, "runtime": s.get("averageRuntime") or s.get("runtime"),
-                "status": s.get("status"), "rating": (s.get("rating") or {}).get("average"),
+                "olang": LANG_EN.get(s.get("language") or ""), "status": s.get("status"), "rating": (s.get("rating") or {}).get("average"),
                 "genres_en": s.get("genres") or [], "network": ((s.get("network") or s.get("webChannel") or {}).get("name")),
                 "seasons": len(seasons), "episodes": sum(x.get("episodeOrder") or 0 for x in seasons),
                 "summary": re.sub(r"<[^>]+>", "", s.get("summary") or "")}
@@ -260,12 +281,15 @@ def details(tid, want, hint=None):
         d = dict(hint, id=tid, imdb=imdb, related=[], url=f"https://www.imdb.com/title/{imdb}/" if imdb else "")
         d.setdefault("cat", want)
         if tv:
-            d.update(eps=tv["eps"], runtime=tv["runtime"])
+            d.update(eps=tv["eps"], runtime=tv["runtime"], olang=tv["olang"])
             d.update(genres=tv["genres_en"], score=tv["rating"], status=STATUS_RU.get(tv["status"], tv["status"]),
                      seasons=tv["seasons"], episodes=tv["episodes"], description=tv["summary"], studio=tv["network"] or "")
         return d
     d = _shape([e], want, with_desc=True)[0]
     d["id"] = tid
+    d["imdb"] = d.get("imdb") or imdb
+    d["olang"], d["otitle"] = _original(e)
+    d["olang"] = d["olang"] or tv.get("olang")
     if not d.get("poster") and hint.get("poster"):
         d["poster"], d["thumb"] = hint["poster"], hint.get("thumb")
     if tv:

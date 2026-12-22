@@ -42,6 +42,7 @@ import finder                                          # noqa: E402
 import fresh                                           # noqa: E402
 import manga                                           # noqa: E402
 import movies                                          # noqa: E402
+import subs                                            # noqa: E402
 from concurrent.futures import ThreadPoolExecutor      # noqa: E402
 from providers import BY_ID, PROVIDERS, yummy          # noqa: E402
 
@@ -144,7 +145,7 @@ LOCK = threading.Lock()
 
 def public_job(j):
     keys = ("id", "url", "title", "thumb", "status", "phase", "progress", "speed", "eta",
-            "file", "error", "mode", "created")
+            "file", "error", "mode", "created", "note")
     return {k: j.get(k) for k in keys}
 
 
@@ -241,7 +242,8 @@ def ydl_opts(j, headers=None, fixed_title=None):
                                        "preferredquality": "320"})
     else:
         q = o.get("quality") or "best"
-        opts["format"] = "bv*+ba/b"
+        lg = o.get("lang")
+        opts["format"] = (f"bv*+ba[language^={lg}]/" if lg and re.fullmatch(r"[a-z]{2}", lg) else "") + "bv*+ba/b"
         opts["format_sort"] = ([f"res:{q}"] if q != "best" else ["res"]) + ["vcodec:h264", "acodec:aac"]
         opts["merge_output_format"] = "mp4"
         if o.get("subs"):
@@ -307,6 +309,70 @@ def run_download(j, url, headers=None, fixed_title=None):
             (home / ".part").rmdir()
         except OSError:
             pass
+
+
+def add_subs(j):
+    """Subtitles chosen for the download: inside the MP4 (can be switched off), on the phone a .srt next to the file."""
+    o, f = j["opts"].get("sub") or {}, Path(j["file"] or "")
+    lang = o.get("lang")
+    if lang not in ("ru", "en") or not f.is_file():
+        return
+    j["phase"], j["speed"], j["eta"] = "Добавляю субтитры", "", ""
+    item = subs.by_id(o.get("id") or "")
+    if not item or item["lang"] != lang:
+        found = find_subs({**o, "page": o.get("page") or j["url"], "d": o.get("d") or media_len(f)})[lang]
+        item = found[0] if found else None
+    if not item:
+        j["note"] = "субтитры не нашлись"
+        return
+    srt = f.with_suffix(f".{lang}.srt.part" if FFMPEG and not MOBILE else ".srt")
+    srt.write_text(subs.to_srt(subs.timed(item, float(o.get("shift") or 0))), encoding="utf-8")
+    if MOBILE or not FFMPEG or f.suffix.lower() not in (".mp4", ".m4v", ".mov"):
+        if srt.suffix == ".part":
+            srt.replace(f.with_suffix(".srt"))
+        j["note"] = "субтитры — в отдельном файле .srt"
+        return
+    out = f.with_name(f.stem + ".subs.part")
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(f), "-f", "srt", "-i", str(srt),
+           "-map", "0:v", "-map", "0:a?", "-map", "1:0", "-c", "copy", "-c:s", "mov_text",
+           "-metadata:s:s:0", "language=" + subs.CODE[lang], "-metadata:s:s:0", "handler_name=" + subs.NAME[lang],
+           "-disposition:s:0", "default", "-movflags", "+faststart", "-f", "mp4", str(out)]
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW)
+    if r.returncode or not out.exists() or out.stat().st_size < f.stat().st_size * 0.9:
+        log("subs mux", r.stderr[-300:])
+        out.unlink(missing_ok=True)
+        srt.replace(f.with_suffix(".srt"))         # the video stays as it is, subtitles next to it
+        j["note"] = "субтитры — в отдельном файле .srt"
+        return
+    out.replace(f)
+    srt.unlink(missing_ok=True)
+    j["note"] = "с субтитрами: " + subs.NAME[lang].lower()
+
+
+def media_len(f):
+    """Length of a file in seconds (ffmpeg prints it), 0 if unknown."""
+    if MOBILE or not FFMPEG:
+        return 0
+    r = subprocess.run([FFMPEG, "-hide_banner", "-i", str(f)], capture_output=True, text=True, errors="replace",
+                       creationflags=NO_WINDOW)
+    m = re.search(r"Duration: (\d+):(\d+):(\d+)", r.stderr or "")
+    return int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) if m else 0
+
+
+def find_subs(q):
+    """q: imdb (or title + year for anime), s, e, d = length of the video, runtime (min), page = address of the video."""
+    num = lambda k: int(float(q.get(k) or 0))
+    imdb, s = q.get("imdb") or "", num("s")
+    if not imdb.startswith("tt") and q.get("title"):
+        m = re.search(r"season (\d+)|(\d)(?:nd|rd|th) season", q["title"], re.I)
+        s = int(m[1] or m[2]) if m and num("e") else s
+        try:                                       # anime: the id is looked up by the English name and the year
+            hit = fresh._imdb_for(q["title"], num("year"), "series" if num("e") else "film")
+            imdb = (hit or {}).get("id") or ""
+        except Exception as e:
+            log("subs id", clean_err(e))
+    info = finder.cached_info(q["page"]) if q.get("page") else None
+    return subs.find(imdb, s or None, num("e") or None, num("d"), num("runtime"), info)
 
 
 def is_unsupported(e):
@@ -440,7 +506,7 @@ def worker():
                 run_download(j, j["stream"]["url"], j["stream"]["headers"], j["title"])
             else:
                 try:
-                    run_download(j, j["url"])
+                    run_download(j, j["url"], None, j["title"] if j["opts"].get("fixed") else None)
                 except DownloadCancelled:
                     raise
                 except Exception as e:
@@ -448,6 +514,12 @@ def worker():
                         raise
                     log("fallback sniff:", j["url"], clean_err(e)[:120])
                     run_sniffed(j)
+            if j["opts"].get("sub") and j["mode"] == "video":
+                try:
+                    add_subs(j)
+                except Exception as e:                  # the video is saved: subtitles must not spoil the download
+                    j["note"] = "субтитры не добавились"
+                    log("subs", clean_err(e))
             if j["opts"].get("vertical") and j["mode"] == "video" and not j["stream"]:
                 make_vertical(j)
             j["status"], j["phase"], j["progress"] = "done", "Готово", 100
@@ -568,6 +640,7 @@ def pick_quality(e, q):
         lower = [x for x in qs if int(x) <= int(q)]
         if lower:
             return lower[0]
+        return qs[-1]                   # nothing that small: the nearest one, not the biggest
     return qs[0]
 
 # ---------------------------------------------------------------- watch history (on disk)
@@ -601,7 +674,7 @@ def progress(d):
     with HIST_LOCK:
         t = HIST["titles"].setdefault(tid, {"id": tid})
         for k in ("russian", "thumb", "provider", "pid", "dub", "n", "t", "d", "kind", "year",
-                  "cat", "page", "srcid", "lang", "group", "se", "part"):
+                  "cat", "page", "srcid", "lang", "group", "se", "part", "al"):
             if d.get(k) not in (None, ""):
                 t[k] = d[k]
         t["updated"] = time.time()
@@ -625,20 +698,35 @@ def progress(d):
 STREAMS = {}         # id -> {"url", "headers", "kind", "title"}
 
 
-def _split_hls(url):
+def _heights(fs):
+    return sorted({f["height"] for f in fs if f.get("height") and f["height"] <= 1080}, reverse=True)
+
+
+class WrongLang(RuntimeError):
+    pass
+
+
+def _split_hls(url, lang=None):
     """YouTube: separate HLS video + HLS audio -> one master playlist (hls.js plays the audio as a rendition).
     Gives up to 1080p, where the single-file format is only 360p and is sometimes refused."""
     with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as y:
         info = y.extract_info(url, download=False)
+    finder.remember(url, info)                 # subtitles of the page are taken from here
     hls = [f for f in info.get("formats") or [] if "m3u8" in (f.get("protocol") or "") and f.get("url")]
     aud = [f for f in hls if f.get("vcodec") == "none"]
     vid = [f for f in hls if (f.get("vcodec") or "").startswith("avc1") and f.get("height") and f["height"] <= 1080]
     if not aud or not vid:
         return None
-    a = max(aud, key=lambda f: (f.get("format_id") == "234", f.get("tbr") or 0))
+    base = lambda f: (f.get("language") or "").split("-")[0].lower()
+    langs = sorted({base(f) for f in aud} - {""})
+    if lang and lang != "ru" and langs and lang not in langs:
+        raise WrongLang("Это видео на другом языке")
+    top = max(f.get("language_preference") or -1 for f in aud)
+    aud = [f for f in aud if lang and base(f) == lang] or [f for f in aud if (f.get("language_preference") or -1) == top]
+    a = max(aud, key=lambda f: ("234" in (f.get("format_id") or ""), f.get("tbr") or 0))
     vids = sorted(vid, key=lambda f: f["height"])
     return {"url": vids[-1]["url"], "headers": a.get("http_headers") or {}, "title": info.get("title") or url,
-            "kind": "m3u8", "split": {"audio": a["url"], "videos": [
+            "heights": _heights(vids), "langs": langs, "kind": "m3u8", "split": {"audio": a["url"], "videos": [
                 {"url": f["url"], "w": f.get("width") or 0, "h": f["height"], "codec": f["vcodec"],
                  "bw": int((f.get("tbr") or 500) * 1000)} for f in vids]}}
 
@@ -657,39 +745,42 @@ def master_m3u8(sid):
     return "\n".join(out) + "\n"
 
 
-def _pick_single(info):
+def _pick_single(info, height=None):
     """Same choice as format "b[height<=1080]/b" + sort res, proto:m3u8 — from an info already extracted."""
     fs = [f for f in info.get("formats") or [] if f.get("url") and f.get("vcodec") != "none"
           and f.get("acodec") != "none" and f.get("protocol") not in ("mhtml", "http_dash_segments")]
     if not fs:
         return None
-    small = [f for f in fs if (f.get("height") or 0) <= 1080] or fs
+    small = [f for f in fs if (f.get("height") or 0) <= (height or 1080)] or fs
     f = max(small, key=lambda f: (f.get("height") or 0, "m3u8" in (f.get("protocol") or ""), f.get("tbr") or 0))
     proto = f.get("protocol") or ""
     return {"url": f["url"], "headers": f.get("http_headers") or info.get("http_headers") or {},
-            "title": info.get("title") or "", "kind": "m3u8" if "m3u8" in proto or ".m3u8" in f["url"] else "mp4"}
+            "title": info.get("title") or "", "heights": _heights(fs), "height": f.get("height"), "kind": "m3u8" if "m3u8" in proto or ".m3u8" in f["url"] else "mp4"}
 
 
-def resolve_stream(url):
-    """Direct playable link (video+audio in one) for the browser player."""
+def resolve_stream(url, lang=None, height=None):
+    """Direct playable link (video+audio in one) for the browser player. lang: the wanted sound where there are several."""
     if re.search(r"(youtube\.com|youtu\.be)/", url):
         try:
-            st = _split_hls(url)
+            st = _split_hls(url, lang)
             if st:
                 return st
+        except WrongLang:
+            raise
         except Exception as e:
             print("split hls", str(e)[:120], flush=True)
     info = finder.cached_info(url)       # already opened while searching: no second yt-dlp run
     if info:
-        st = _pick_single(info)
+        st = _pick_single(info, height)
         if st and (st["kind"] == "m3u8" or _reachable(st["url"], st["headers"])):
             return st
     o = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-         "format": "b[height<=1080]/b", "format_sort": ["res", "proto:m3u8"]}   # 4K through the proxy stutters
+         "format": f"b[height<={int(height or 1080)}]/b", "format_sort": ["res", "proto:m3u8"]}   # 4K through the proxy stutters
     try:
         for attempt in range(2):
             with yt_dlp.YoutubeDL(o) as y:
                 info = y.extract_info(url, download=False)
+            finder.remember(url, info)
             su = info.get("url")
             if not su:
                 break
@@ -700,7 +791,9 @@ def resolve_stream(url):
                 if attempt == 0:
                     continue
                 raise RuntimeError("Сайт не отдаёт это видео — попробуйте другой вариант.")
-            return {"url": su, "headers": hdr, "title": info.get("title") or url, "kind": kind}
+            return {"url": su, "headers": hdr, "title": info.get("title") or url, "kind": kind,
+                    "heights": _heights([f for f in info.get("formats") or [] if f.get("vcodec") != "none" and f.get("acodec") != "none"]),
+                    "height": info.get("height")}
     except Exception as e:
         if not is_unsupported(e) and "Requested format is not available" not in str(e):
             raise
@@ -1065,7 +1158,7 @@ class H(BaseHTTPRequestHandler):
                 except OSError:
                     return False
             self._json([{"f": str(f.relative_to(root)).replace("\\", "/"), "name": f.stem, "size": f.stat().st_size,
-                         "mtime": f.stat().st_mtime, "ts": is_ts(f)} for f in fs[:300]])
+                         "mtime": f.stat().st_mtime, "ts": is_ts(f), "sub": f.with_suffix(".srt").exists()} for f in fs[:300]])
         elif u.path == "/local.m3u8":
             f = self._local_path(parse_qs(u.query).get("f", [""])[0])
             ti = f and _ts_info(f)
@@ -1131,13 +1224,38 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/findvideo":
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             num = lambda k: int(q[k]) if q.get(k, "").isdigit() else None
+            olang = q.get("olang") if q.get("olang") in finder.LANGS or q.get("olang") == "ru" else \
+                "ru" if re.search(r"[а-яё]", q.get("orig") or q.get("title", ""), re.I) else "en"
+            lang = olang if q.get("lang") == "orig" else q.get("lang")
+            other = {"lang": lang, "olang": olang, "otitle": q.get("otitle")} if lang in finder.LANGS else {}
             if q.get("e"):
                 self._json(finder.find_episode(q.get("title", ""), num("s") or 1, num("e"), q.get("orig"),
                                                num("runtime"), anime=q.get("cat") == "anime",
-                                               no_cam=SETTINGS.get("no_cam", True)))
+                                               no_cam=SETTINGS.get("no_cam", True), **other))
             else:
                 self._json(finder.find_film(q.get("title", ""), num("year"), q.get("orig"), num("runtime"),
-                                            no_cam=SETTINGS.get("no_cam", True)))
+                                            no_cam=SETTINGS.get("no_cam", True), **other))
+        elif u.path == "/api/subs":
+            r = find_subs({k: v[0] for k, v in parse_qs(u.query).items()})
+            self._json({k: subs.register(v) for k, v in r.items()})
+        elif u.path == "/sub.vtt":
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            item = subs.by_id(q.get("id", ""))
+            if q.get("f"):                                  # .srt saved next to a downloaded video
+                f = self._local_path(q["f"])
+                f = f and f.with_suffix(".srt")
+                cues = subs.parse(subs._decode(f.read_bytes())) if f and f.is_file() else None
+            else:
+                cues = subs.timed(item) if item else None
+            if cues is None:
+                return self._json({"error": "субтитры не найдены"}, 404)
+            b = subs.to_vtt(cues, float(q.get("shift") or 0)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/vtt; charset=utf-8")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b)
         elif u.path == "/api/videosearch":
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             self._json(finder.video_search(q.get("q", ""), q.get("cat") == "series", SETTINGS.get("no_cam", True)))
@@ -1273,7 +1391,8 @@ class H(BaseHTTPRequestHandler):
                     e = find_ep(d["provider"], d["pid"], n)
                     q = pick_quality(e, opts.get("quality"))
                     name = f"{d.get('title', '')} — {n} серия [{d.get('dub', '')}]"
-                    ids.append(new_job(f"{d['provider']}:{d['pid']}:{n}", opts, name, d.get("thumb", ""),
+                    o = {**opts, "sub": {**opts["sub"], "e": n}} if opts.get("sub") else opts
+                    ids.append(new_job(f"{d['provider']}:{d['pid']}:{n}", o, name, d.get("thumb", ""),
                                        stream={"url": e["streams"][q], "headers": e["headers"]})["id"])
                 return self._json({"ok": True, "ids": ids})
             if p == "/api/watch":
@@ -1285,11 +1404,12 @@ class H(BaseHTTPRequestHandler):
                     st = {"url": c["url"], "headers": c["headers"], "kind": c["kind"],
                           "title": d.get("title") or sn.title}
                 else:
-                    st = resolve_stream(d["url"].strip())
+                    st = resolve_stream(d["url"].strip(), d.get("lang"), d.get("height"))
                 sid = add_stream(st)
                 warm(st)
                 src = f"/master.m3u8?id={sid}" if st.get("split") else proxied(sid, st["url"])
-                return self._json({"watch": "/watch?id=" + sid, "title": st["title"], "src": src, "kind": st["kind"]})
+                return self._json({"watch": "/watch?id=" + sid, "title": st["title"], "src": src, "kind": st["kind"],
+                                   "heights": st.get("heights") or [], "height": st.get("height"), "langs": st.get("langs") or []})
             if p == "/api/sniff":
                 if Sniff is None:
                     return self._json({"error": "На телефоне эта функция недоступна"}, 400)
@@ -1321,6 +1441,8 @@ class H(BaseHTTPRequestHandler):
                 f = (root / d.get("f", "")).resolve()
                 if root in f.parents and f.is_file():
                     f.unlink()
+                    if f.suffix.lower() in VIDEO_EXT:
+                        f.with_suffix(".srt").unlink(missing_ok=True)
                 return self._json({"ok": True})
             if p == "/api/open":
                 j = JOBS.get(d.get("id"))

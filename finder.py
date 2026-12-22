@@ -153,6 +153,11 @@ def cached_info(url):
     return hit[1] if hit and time.time() - hit[0] < INFO_TTL else None
 
 
+def remember(url, info):
+    with _ok_lock:
+        _info[url] = (time.time(), info)
+
+
 def playable(url):
     """Opens the video page like the player will (yt-dlp): False when deleted, blocked in this country, private."""
     with _ok_lock:
@@ -278,28 +283,167 @@ def _base_score(x):
     return s
 
 
+# ---------------------------------------------------------------- audio language other than Russian
+# code -> (ru adjective for "на … языке", words that name the language in a video title, own letters of its writing)
+LANGS = {
+    "en": ("английском", r"english|\beng?\b|англ", None), "fr": ("французском", r"french|français|\bvf\b|\bfra?\b|француз", None),
+    "de": ("немецком", r"german|deutsch|\bger\b|немец", None), "it": ("итальянском", r"italian|\bita\b|итальян", None),
+    "es": ("испанском", r"spanish|español|castellano|\bspa\b|\besp\b|испан", None),
+    "ja": ("японском", r"japan|\bjap\b|\bjpn\b|япон", r"[\u3040-\u30ff]"), "ko": ("корейском", r"korean|\bkor\b|корейск", r"[\uac00-\ud7af]"),
+    "zh": ("китайском", r"chinese|mandarin|cantonese|\bchi\b|китайск", r"[\u4e00-\u9fff]"),
+    "hi": ("хинди", r"hindi|хинди", r"[\u0900-\u097f]"), "tr": ("турецком", r"turkish|türkçe|турецк", None),
+    "pl": ("польском", r"polish|polski|\bpol\b|польск", None), "uk": ("украинском", r"ukrain|\bukr\b|украин|українськ", r"[іїєґ]"),
+    "cs": ("чешском", r"czech|česk|чешск", None), "sv": ("шведском", r"swedish|svensk|шведск", None),
+    "da": ("датском", r"danish|dansk|датск", None), "no": ("норвежском", r"norw|norsk|норвежск", None),
+    "fi": ("финском", r"finnish|suomi|финск", None), "nl": ("нидерландском", r"dutch|nederlands|нидерланд|голландск", None),
+    "pt": ("португальском", r"portug|dublado|португал", None), "fa": ("персидском", r"persian|farsi|персид|фарси", None),
+    "ar": ("арабском", r"arabic|арабск", r"[\u0600-\u06ff]"), "th": ("тайском", r"\bthai\b|тайск", r"[\u0e00-\u0e7f]"),
+    "he": ("иврите", r"hebrew|иврит", r"[\u0590-\u05ff]")}
+RU_AUDIO = re.compile(r"дубл|перевод|озвуч|русск|\brus\b|russian|лицензи|профессиональн|многоголос|закадр|\bмво\b|\bdub\b|"
+                      r"lostfilm|hdrezka|кубик|гоблин|пучков", re.I)
+ORIG_AUDIO = re.compile(r"оригинал|original|без перевода|субтитр|\bс суб\b|subtitle|\bsubs?\b|subbed", re.I)
+_LW = r"(?:eng\w*|англ\w*|рус\w*|rus\w*|indo\w*|spa\w*|esp\w*|фр\w*|fr\w*)"
+SUB_WORDS = re.compile(rf"\b{_LW}\W{{0,3}}(?:субтитр|титр|subs?\b|subtitle)\w*|(?:субтитр|\bтитр|\bsubs?\b|subtitle)\w*\W{{0,3}}(?:на |in )?{_LW}", re.I)
+# retellings under the film's name ("Full Movie | Review & Facts"), language lessons, readings of the script
+FAKE = re.compile(r"facts|practice|spoken|details|updates|analys|script|read.?along|reading|game ?movie|superhero|full story|recap|summary|tribute|"
+                  r"movie info|тренаж|аудирован|урок|lesson|learn |английский по|по фильму|audio ?book|narrat", re.I)
+
+
+def _names(c, t):
+    """The title names language c as its sound ("на корейском", "Korean"), not the country ("корейский триллер")."""
+    adj, rx, _ = LANGS[c]
+    return any(not re.match(r"[а-яё]", m.group(0), re.I) or c == "en" or re.match(
+        rf"{adj[:-2]}\w*\W+(?:язык|озвуч|дорожк|звук|аудио|верси)", t[m.start():], re.I) or t[:m.start()].lower().endswith("на ")
+        for m in re.finditer(rx, t, re.I))
+
+
+def _lang_score(x, want, olang):
+    """(score, sure) for a video that should be in the language `want`; None = it is in Russian / another one."""
+    t = re.sub(r"[_.]+", " ", x["title"])
+    if FAKE.search(t):
+        return None
+    where = f'{t} {x["channel"]} {urllib.parse.unquote(x["url"]) if x["site"] == "Mail.ru" else ""}'
+    where = re.sub(r"[_./]+", " ", where)
+    named = SUB_WORDS.sub(" ", where) if want != olang else where      # "eng sub" on a Russian film: the sound is Russian
+    if any(_names(c, named) for c in LANGS if c not in (want, olang)):
+        return None                       # another language is named: a Hindi / Spanish dubbing
+    s = min(20.0, math.log10((x["views"] or 0) + 1) * 3)
+    if re.search(r"4k|fullhd|full hd|1080|hd", t, re.I):
+        s += 5
+    script = LANGS[want][2]
+    ru = bool(RU_AUDIO.search(SUB_WORDS.sub(" ", t)))
+    if _names(want, named):
+        return (s + 15, False) if ru else (s + 60, True)       # "Rus/Eng": which one plays is unknown
+    if ru:
+        return None
+    if want == olang and ORIG_AUDIO.search(t):
+        return s + 45, True
+    if script and re.search(script, t):
+        return s + 25, False
+    if re.search(r"[а-яё]", t, re.I):
+        return None
+    return (s + 5, False) if want == olang else None           # only Latin letters: maybe
+
+
+def _other_name(vt, titles):
+    """'Some of My Best Friends' for 'Friends': a one-word name must begin the title or follow a sign, not a word."""
+    one = [re.escape(t) for t in titles if t and len(norm(t).split()) == 1]
+    if not one or any(len(norm(t).split()) > 1 and _has_title(vt, [t]) for t in titles if t):
+        return False
+    return not re.search(r"(?:^|[^\w\s]\s*|\d\s+|(?:фильм|сериал|movie|film|series|watch|смотреть)\s+)(?:the\s+)?(?:" + "|".join(one) + r")(?!\w)",
+                         vt, re.I)
+
+
+def _longer_name(vt, titles):
+    """'Шерлок Холмс и доктор Ватсон' for 'Шерлок': a one-word name goes on with another capitalised word."""
+    if any(len(norm(t).split()) > 1 and _has_title(vt, [t]) for t in titles if t):
+        return False
+    for t in titles:
+        if t and len(norm(t).split()) == 1:
+            m = re.search(r"(?<!\w)" + re.escape(t) + r"[»\"”]?\s+([^\W\d_][\w-]*)", vt, re.I)
+            if m and m[1][0].isupper() and not re.match(
+                    r"сери|сезон|эпизод|част|все|сериал|фильм|season|episode|s\d|ep|part|hd|full|tv|bbc|\w{1,3}$", m[1], re.I):
+                return True
+    return False
+
+
+def _base(c):
+    return (c or "").split("-")[0].lower()
+
+
+def audio_langs(info):
+    """Languages of the sound as the site itself says (YouTube does; its added dubbings count too)."""
+    out = {_base(f.get("language")) for f in info.get("formats") or [] if f.get("acodec") != "none" and f.get("language")}
+    return {c for c in out if c and c != "und"}
+
+
+def _verify_lang(items, want, limit=12):
+    """Opens the best candidates (YouTube too) and drops those whose sound is known to be in another language."""
+    items = items[:14]
+    need = [x for x in items if x["site"] != "YouTube" or not x["sure"]]
+    futs = {x["url"]: _pool.submit(playable, (x.get("parts") or [x])[0]["url"]) for x in need}
+    end, out = time.time() + limit, []
+    for x in items:
+        u = (x.get("parts") or [x])[0]["url"]
+        try:
+            if x["url"] in futs and not futs[x["url"]].result(timeout=max(0.1, end - time.time())):
+                continue
+        except Exception:
+            pass
+        known = audio_langs(cached_info(u) or {})
+        if known and want not in known:
+            continue
+        if known and not x["sure"]:
+            x = dict(x, sure=True, score=x["score"] + 40)
+        out.append(x)
+    return sorted(out, key=lambda x: -x["score"])
+
+
+def _lang_queries(title, orig, otitle, year, want, olang, se=None):
+    adj = LANGS[want][0]
+    name = (otitle or orig if want == olang else orig) or title
+    ep, ep_en = (f" {se[0]} сезон {se[1]} серия", f" s{se[0]:02d}e{se[1]:02d}") if se else (f" {year or ''}".rstrip(), f" {year or ''}".rstrip())
+    where = f"на {adj} языке" if want != "hi" and want != "he" else f"на {adj}"
+    qs = [f"{name}{ep} {where}"]                      # the first three also go to Yandex Video (VK, OK, Mail.ru)
+    if want == olang:
+        qs += [f"{name}{ep_en}", f"{title}{ep} оригинал с субтитрами"]
+    else:
+        qs.append(f"{title}{ep} {where}")
+    if want == "en":
+        qs.append(f"{name}{ep_en} english" + ("" if se else " full movie"))
+    return list(dict.fromkeys(qs))
+
+
 PART_RE = re.compile(r"(?<!\d)(\d)\s*(?:-?я\s*)?(?:серия|часть|part)|(?:серия|часть|part)\s*(\d)(?!\d)", re.I)
 
 
-def find_film(title, year=None, orig=None, runtime=None, no_cam=True):
-    """Whole film (or its parts). runtime in minutes, if known."""
-    key = f"film2:{title}:{year}:{orig}"     # film2: scores changed (exact year), old picks are searched again
+def find_film(title, year=None, orig=None, runtime=None, no_cam=True, lang=None, olang=None, otitle=None):
+    """Whole film (or its parts). runtime in minutes, if known. lang: sound in this language instead of Russian
+    (olang = the film's own language, otitle = its own title)."""
+    key = f"film2:{title}:{year}:{orig}" + (f":{lang}" if lang else "")     # film2: scores changed (exact year)
     with _lock:
         hit = _cache.get(key)
     if hit and time.time() - hit[0] < (DISK_TTL if hit[1] else TTL):    # "not found" is retried after TTL
         return _pick(hit[1], no_cam)
-    titles = [t for t in (title, orig) if t]
+    titles = [t for t in (title, orig, otitle) if t]
     queries = [f"{title} {year or ''} фильм".strip()]
     if orig and norm(orig) != norm(title):
         queries.append(f"{orig} {year or ''} full movie".strip())
-    found = _search(queries, ya_pages=(0, 1, 2), ya_n=1)
+    found = _search(_lang_queries(title, orig, otitle, year, lang, olang), ya_n=3) if lang else \
+        _search(queries, ya_pages=(0, 1, 2), ya_n=1)
     rt = (runtime or 0) * 60
     good = []
     for x in found:
         if BAD.search(x["title"]) or not _has_title(x["title"], titles):
             continue
         d = x["duration"]
-        s = _base_score(x)
+        if lang:
+            ls = _lang_score(x, lang, olang)
+            if not ls or _other_name(x["title"], titles) or not (rt or re.search(rf"(?<!\d){year}(?!\d)", x["title"])):
+                continue                    # length unknown and no year in the title: may be a namesake
+            s, x = ls[0], dict(x, sure=ls[1], lang=lang)
+        else:
+            s = _base_score(x)
         part = PART_RE.search(x["title"])
         if rt:
             ratio = d / rt
@@ -365,20 +509,21 @@ def find_film(title, year=None, orig=None, runtime=None, no_cam=True):
                 continue            # lone "2 серия" is useless
         used.add(x["url"])
         out.append(x)
-    out = _verify([x for x in out if x["score"] >= 30])[:14]
+    out = _verify_lang([x for x in out if x["score"] >= 50], lang) if lang else \
+        _verify([x for x in out if x["score"] >= 30])[:14]
     _store(key, out)
     return _pick(out, no_cam)
 
 
-def find_episode(title, season, ep, orig=None, runtime=None, anime=False, no_cam=True):
-    key = f"ep2:{title}:{season}:{ep}"
+def find_episode(title, season, ep, orig=None, runtime=None, anime=False, no_cam=True, lang=None, olang=None, otitle=None):
+    key = f"ep3:{title}:{season}:{ep}" + (f":{lang}" if lang else "")
     with _lock:
         hit = _cache.get(key)
     if hit and time.time() - hit[0] < (DISK_TTL if hit[1] else TTL):    # "not found" is retried after TTL
         return _pick(hit[1], no_cam)
     season, ep = int(season or 1), int(ep)
     short = _short_titles(title)
-    titles = [t for t in (title, orig, *short) if t]
+    titles = [t for t in (title, orig, otitle, *short) if t]
     queries = []
     for t in [title] + short[-1:]:
         if anime:
@@ -387,7 +532,7 @@ def find_episode(title, season, ep, orig=None, runtime=None, anime=False, no_cam
             queries.append(f"{t} {season} сезон {ep} серия")
             if season == 1:
                 queries.append(f"{t} {ep} серия")
-    found = _search(queries)
+    found = _search(_lang_queries(title, orig, otitle, None, lang, olang, (season, ep)), ya_n=3) if lang else _search(queries)
     ep_re = re.compile(rf"(?<!сезон )(?<!сезон)(?<!season )(?<!\d){ep}\s*(?:-?я\s*)?(?:серия|эпизод|episode|ep\b)|(?:серия|эпизод|episode|ep\.?)\s*{ep}(?!\d)|"
                        rf"s0?{season}\s*e0?{ep}(?!\d)|(?<!\d){season}x0?{ep}(?!\d)", re.I)
     min_d = max(15 * 60, int((runtime or 0) * 60 * 0.6)) if not anime else 15 * 60
@@ -414,13 +559,19 @@ def find_episode(title, season, ep, orig=None, runtime=None, anime=False, no_cam
                 continue
         elif season > 1 and not anime:
             continue
-        s = _base_score(x) + (10 if m else 0) - (12 if x.get("range") else 0)
+        if lang:
+            ls = _lang_score(x, lang, olang)
+            if not ls or _other_name(t, titles):
+                continue
+            x = dict(x, sure=ls[1], lang=lang)
+        s = (ls[0] if lang else _base_score(x)) + (10 if m else 0) - (12 if x.get("range") else 0) - (30 if _longer_name(t, titles) else 0)
         if runtime and not x.get("range") and 0.8 <= x["duration"] / (runtime * 60) <= 1.4:
             s += 20
         cam = bool(CAM.search(t))
         good.append(dict(x, score=round(s - (20 if cam else 0), 1), cam=cam))
     good.sort(key=lambda x: -x["score"])
-    out = _verify([x for x in good if x["score"] >= 15])[:14]
+    out = _verify_lang([x for x in good if x["score"] >= 15], lang) if lang else \
+        _verify([x for x in good if x["score"] >= 15])[:14]
     _store(key, out)
     return _pick(out, no_cam)
 
