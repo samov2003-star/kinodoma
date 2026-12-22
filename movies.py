@@ -187,7 +187,8 @@ def _shape(ents, want, with_desc=False):
                     if isinstance(v, dict) and v.get("amount"):
                         d[key] = int(float(v["amount"]))
         if with_desc:
-            d["description"] = ((e.get("descriptions", {}).get("ru") or {}).get("value", "")).capitalize()
+            t = (e.get("descriptions", {}).get("ru") or {}).get("value", "")
+            d["description"] = t[:1].upper() + t[1:]
             d["url"] = f"https://www.imdb.com/title/{imdb}/" if imdb else f"https://www.wikidata.org/wiki/{e['id']}"
         out.append(d)
     return out

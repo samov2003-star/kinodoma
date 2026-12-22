@@ -19,6 +19,7 @@ const Reader = (() => {
   #rdr .scr{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;outline:none;scrollbar-width:thin;scrollbar-color:#6c649388 transparent;touch-action:pan-x pan-y}
   #rdr.paged .scr{scrollbar-width:none}
   #rdr .scr::-webkit-scrollbar{width:9px;height:9px}#rdr.paged .scr::-webkit-scrollbar{display:none}#rdr .scr::-webkit-scrollbar-thumb{background:#6c649388;border-radius:9px}
+  body.phone #rdr .scr{scrollbar-width:none}body.phone #rdr .scr::-webkit-scrollbar{display:none}
   #rdr .dimmer{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;z-index:2}
   #rdr .strip{margin:0 auto;display:flex;flex-direction:column;align-items:center;gap:var(--rgap)}
   #rdr .pg{position:relative;width:100%;display:grid;place-items:center;aspect-ratio:var(--ar,.7);color:inherit}
@@ -32,12 +33,13 @@ const Reader = (() => {
   #rdr .sheet2 .pg{width:auto;aspect-ratio:auto;min-width:200px;min-height:60vh}#rdr .sheet2 .pg.ok{min-width:0;min-height:0}
   #rdr .sheet2 .pg img{width:auto;height:calc(100dvh*var(--z));max-width:calc(var(--mw)*var(--z));object-fit:contain}
   #rdr .sheet2.fitw .pg img{height:auto;width:calc(var(--mw)*var(--z))}
+  #rdr .sheet2 .pg.tall img{height:auto;width:min(calc(var(--mw)*var(--z)),calc(760px*var(--z)))}
   #rdr .brk{padding:34px 20px;text-align:center;width:100%;font-weight:700;font-size:17px}#rdr .brk small{display:block;font-weight:400;opacity:.65;margin-top:4px}
   #rdr button{font:inherit;color:#ece8ff;background:#18122b;border:1px solid rgba(160,130,255,.34);border-radius:12px;min-height:44px;padding:6px 14px;cursor:pointer}
   #rdr button:hover{border-color:#8b5cff}#rdr button:disabled{opacity:.35;cursor:default}
   #rdr button.on{border-color:#2fe6d3;color:#2fe6d3;font-weight:700}
   #rdr button.main{background:linear-gradient(135deg,#ff3dce,#8b5cff 55%,#4062ff);border:0;color:#fff;font-weight:700}
-  #rdr .bar{position:absolute;left:0;right:0;z-index:5;display:flex;align-items:center;gap:10px;padding:10px 14px;background:rgba(9,7,17,.93);color:#ece8ff;transition:transform .2s,visibility .2s}
+  #rdr .bar{margin:0;height:auto;border-radius:0;overflow:visible;position:absolute;left:0;right:0;z-index:5;display:flex;align-items:center;gap:10px;padding:10px 14px;background:rgba(9,7,17,.93);color:#ece8ff;transition:transform .2s,visibility .2s}
   #rdr .top{top:0;padding-top:calc(10px + env(safe-area-inset-top,0px));border-bottom:1px solid rgba(160,130,255,.2)}
   #rdr .bot{bottom:0;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));border-top:1px solid rgba(160,130,255,.2)}
   #rdr.clean .top{transform:translateY(-105%);visibility:hidden}#rdr.clean .bot{transform:translateY(105%);visibility:hidden}
@@ -55,7 +57,7 @@ const Reader = (() => {
   #rdr .g{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px}#rdr .g button{padding:4px;font-size:14px}
   #rdr .pan select{width:100%;min-height:44px;border-radius:12px;background:#18122b;color:#ece8ff;border:1px solid rgba(160,130,255,.34);padding:0 10px;font:inherit}
   #rdr .pan .o{display:flex;width:100%;justify-content:space-between;gap:10px;text-align:left;margin-bottom:6px;align-items:center}#rdr .pan .o small{color:#a59bcb;font-weight:400}
-  #rdr .pan .hint{font-size:12.5px;color:#a59bcb;margin-top:6px}
+  #rdr .pan .hint{background:none;padding:0;font-size:12.5px;color:#a59bcb;margin-top:6px}
   #rdr .cl button{display:block;width:100%;text-align:left;margin-bottom:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#rdr .cl .seen{opacity:.55}
   #rdr .pan input[type=search]{width:100%;min-height:44px;border-radius:12px;background:#0d0a17;color:#ece8ff;border:1px solid rgba(160,130,255,.34);padding:0 12px;font:inherit;margin:10px 0;user-select:text;-webkit-user-select:text}
   #rdr .msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:30px;z-index:1}#rdr .msg div{max-width:440px}#rdr .msg button{margin:14px 4px 0}
@@ -152,7 +154,7 @@ const Reader = (() => {
     const p = s.pages[i], d = document.createElement('div');d.className = 'pg';d.dataset.c = s.ci;d.dataset.i = i;if (p[1] && p[2]) d.style.setProperty('--ar', p[1] / p[2]);
     d.innerHTML = `<span class="st">${i + 1}</span>`;const im = new Image();im.referrerPolicy = 'no-referrer';im.alt = `Страница ${i + 1}`;im.draggable = false;if (lazy) im.loading = 'lazy';
     let tries = 0;
-    im.onload = () => {p[1] = im.naturalWidth;p[2] = im.naturalHeight;d.classList.add('ok');if (pins) pin();if (mode === 'spread' && p[1] > p[2] && !p.wide) {p.wide = 1;if (d.parentNode) draw()}};
+    im.onload = () => {p[1] = im.naturalWidth;p[2] = im.naturalHeight;d.classList.add('ok');d.classList.toggle('tall', p[2] > p[1] * 2.3);if (pins) pin();if (mode === 'spread' && p[1] > p[2] && !p.wide) {p.wide = 1;if (d.parentNode) draw()}};
     im.onerror = () => {if (tries++ < 1) {setTimeout(() => {im.src = p[0] + (p[0].includes('?') ? '&' : '?') + 'r=1'}, 1200);return}
       s.bad = (s.bad || 0) + 1;d.classList.add('bad');d.querySelector('.st').innerHTML = `Страница ${i + 1} не загрузилась<br><button data-a="reload" style="margin-top:12px">Повторить</button>${!A.simple && (B.sources || []).length > 1 ? ' <button data-a="other" style="margin-top:12px">Другой источник</button>' : ''}`};
     im.src = p[0];d.appendChild(im);return d}
