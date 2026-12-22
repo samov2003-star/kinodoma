@@ -36,10 +36,14 @@ def cached(key, fn, full=lambda v: True):
 # ---------------------------------------------------------------- anime (Shikimori)
 def anime(lst, adult=False, page=1):
     year = datetime.date.today().year
+    lst, _, kind = lst.partition("-")          # "popular-movie": only films
+    kinds = {"tv": "tv,ona", "movie": "movie", "ova": "ova,special"}.get(kind)
     args = {"ongoing": 'status: "ongoing", order: popularity',
             "popular": "order: popularity",
             "new": f'season: "{year - 1}_{year}", status: "released,ongoing", order: aired_on',
             "top": "order: ranked"}[lst]
+    if kinds:
+        args += f', kind: "{kinds}"'
     cens = "false" if adult else "true"
     q = f'{{ animes({args}, limit: 40, page: {page}, censored: {cens}) {{ {catalog.FIELDS} }} }}'
     r = catalog._gql(q)
@@ -53,6 +57,9 @@ def anime(lst, adult=False, page=1):
 def manga_list(lst, page=1):
     p = [("limit", 40), ("offset", (page - 1) * 40), ("includes[]", "cover_art"), ("includes[]", "author"),
          ("hasAvailableChapters", "true")] + [("contentRating[]", c) for c in manga._ratings(False)]
+    lst, _, kind = lst.partition("-")          # "popular-ko": only Korean ones
+    if kind:
+        p += [("originalLanguage[]", x) for x in ([kind, "zh-hk"] if kind == "zh" else [kind])]
     if lst == "ongoing":
         p += [("status[]", "ongoing"), ("order[followedCount]", "desc")]
     elif lst == "popular":

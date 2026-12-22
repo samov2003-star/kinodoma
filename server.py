@@ -471,25 +471,36 @@ def run_manga(j):
     j["file"] = str(dst)
 
 
+def _page_bytes(j, i, u):
+    for attempt in range(3):
+        if j["cancel"]:
+            return None
+        try:
+            with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as r:
+                data = r.read()
+                if r.status == 200 and data and not data.lstrip()[:1] == b"<":       # a web page instead of a picture
+                    return data
+        except Exception:
+            pass
+        time.sleep(1 + attempt)
+    raise RuntimeError(f"страница {i} не скачалась")
+
+
 def _write_cbz(j, urls, tmp):
     import zipfile
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
-        for i, u in enumerate(urls, 1):
-            if j["cancel"]:
-                break
-            data = None
-            for attempt in range(3):
-                try:
-                    with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}),
-                                                timeout=30) as r:
-                        data = r.read()
+    from concurrent.futures import ThreadPoolExecutor
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z, ThreadPoolExecutor(4) as ex:
+        fs = [ex.submit(_page_bytes, j, i, u) for i, u in enumerate(urls, 1)]
+        try:
+            for i, (f, u) in enumerate(zip(fs, urls), 1):
+                data = f.result()
+                if j["cancel"] or data is None:
                     break
-                except Exception:
-                    time.sleep(1 + attempt)
-            if data is None:
-                raise RuntimeError(f"страница {i} не скачалась")
-            z.writestr(f"{i:03d}{Path(urlparse(u).path).suffix or '.jpg'}", data)
-            j["phase"], j["progress"] = f"Страница {i}/{len(urls)}", round(i / len(urls) * 100, 1)
+                z.writestr(f"{i:03d}{Path(urlparse(u).path).suffix or '.jpg'}", data)
+                j["phase"], j["progress"] = f"Страница {i}/{len(urls)}", round(i / len(urls) * 100, 1)
+        finally:
+            for f in fs:
+                f.cancel()
 
 
 def worker():
@@ -674,15 +685,16 @@ def progress(d):
     with HIST_LOCK:
         t = HIST["titles"].setdefault(tid, {"id": tid})
         for k in ("russian", "thumb", "provider", "pid", "dub", "n", "t", "d", "kind", "year",
-                  "cat", "page", "srcid", "lang", "group", "se", "part", "al"):
+                  "cat", "page", "srcid", "lang", "group", "vol", "se", "part", "al"):
             if d.get(k) not in (None, ""):
                 t[k] = d[k]
         t["updated"] = time.time()
         dur_, pos = float(d.get("d") or 0), float(d.get("t") or 0)
         if d.get("cat") == "manga" and dur_ and pos >= dur_ - 1:     # read to the last page
             seen = HIST["seen"].setdefault(f"m:{tid}", [])
-            if str(d.get("n")) not in seen:
-                seen.append(str(d.get("n")))
+            key = str(d.get("sn") or d.get("n"))         # "2-17" where seasons start their numbers anew
+            if key not in seen:
+                seen.append(key)
         elif d.get("se") and dur_ and pos / dur_ > 0.85:               # series episode found on YouTube/Rutube
             seen = HIST["seen"].setdefault(f"v:{tid}", [])
             if str(d["se"]) not in seen:
@@ -1264,13 +1276,14 @@ class H(BaseHTTPRequestHandler):
             hint = json.loads(q.get("hint", ["{}"])[0] or "{}")
             self._json(movies.details(q["id"][0], q.get("cat", ["film"])[0], hint) or {"error": "не найдено"})
         elif u.path == "/api/manga/info":
-            self._json(manga.details(parse_qs(u.query)["id"][0]))
+            self._json(manga.details(parse_qs(u.query)["id"][0], hint={k: parse_qs(u.query).get(k, [""])[0] for k in ("name", "russian")}))
         elif u.path == "/api/manga/chapters":
             q = parse_qs(u.query)
             self._json(manga.chapters(q["id"][0], q.get("lang", ["ru"])[0]))
         elif u.path == "/api/manga/pages":
             q = parse_qs(u.query)
-            self._json(manga.pages(q["ch"][0], q.get("saver", ["0"])[0] == "1"))
+            saver = q.get("saver", ["0"])[0] == "1"
+            self._json(manga.pages_info(q["ch"][0], saver) if q.get("size") else manga.pages(q["ch"][0], saver))
         elif u.path == "/api/fresh":
             q = parse_qs(u.query)
             try:

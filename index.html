@@ -142,17 +142,10 @@ section{display:none}section.on{display:block}
 .err{color:var(--err);font-size:12.5px;margin-top:3px;word-break:break-word}
 .okc{color:var(--ok)}
 
-/* categories, manga reader, fresh */
+#vbox.wide{position:fixed;inset:0;z-index:150;border-radius:0;margin:0;width:100vw;height:100dvh;max-height:none;aspect-ratio:auto}body:has(#vbox.wide){overflow:hidden}#vbox.wide video{width:100%;height:100%;max-height:none}
+/* categories, manga, fresh */
 .cats{display:inline-flex;margin-bottom:14px}
 .cats button{flex:none;padding:7px 16px;font-size:13.5px}
-.reader{background:#05040a;border-radius:var(--r);min-height:300px;display:flex;flex-direction:column;align-items:center;gap:0;overflow:hidden}
-.reader img{display:block;max-width:100%;width:auto;height:auto;background:#111}
-.reader.single{position:relative;cursor:pointer;user-select:none}
-.reader.single img{max-height:calc(100vh - 120px);object-fit:contain}
-.reader.fit-w img{width:100%}
-.reader .pbad{width:100%;padding:40px 20px;text-align:center;color:var(--mut);border-bottom:1px solid var(--line)}
-.reader .rmsg{padding:50px 20px;color:var(--mut);text-align:center}
-.reader .rend{padding:22px;display:flex;gap:10px;justify-content:center}
 .mbar{position:sticky;top:62px;z-index:10;background:rgba(18,14,32,.96);backdrop-filter:blur(6px)}
 .pgn{font-variant-numeric:tabular-nums}
 .fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
@@ -224,7 +217,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
   <section id="t-player" class="on">
     <div class="seg cats" id="cats"><button data-c="film" class="on">Фильмы</button><button data-c="series">Сериалы</button>
       <button data-c="anime">Аниме</button><button data-c="manga">Манга</button></div>
-    <div class="seg cats" id="orig" style="margin-left:10px"><button data-o="">Все</button><button data-o="ru">Наши</button><button data-o="en">Зарубежные</button></div>
+    <div class="seg cats" id="orig" style="margin-left:10px"><button data-o="">Все</button><button data-o="ru">Наши</button><button data-o="en">Зарубежные</button></div><div class="seg cats" id="kf" style="margin-left:10px;display:none"></div>
     <div id="shelf" class="card rel" style="display:none"></div>
     <div id="pEmpty" class="card empty">
       <div style="font-size:34px" id="eIc">▶</div>
@@ -272,23 +265,12 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
     <!-- manga reader -->
     <div id="mMain" class="pgrid" style="display:none">
       <div style="min-width:0">
-        <div class="card mbar" style="padding:10px 12px;margin-bottom:10px">
-          <div class="ctrl" style="margin:0">
-            <div><label>Источник</label><select id="mSrc"></select></div>
-            <div id="mLangW" class="adv"><label>Язык</label><select id="mLang"></select></div>
-            <div><label>Перевод</label><select id="mVer"></select></div>
-            <div class="row" style="gap:6px">
-              <button id="mPrev" title="Предыдущая глава">◀</button>
-              <select id="mCh" style="max-width:230px"></select>
-              <button id="mNext" title="Следующая глава">▶</button>
-            </div>
-            <div><label>Режим</label><select id="mMode"><option value="strip">Лента (вебтун)</option><option value="single">По странице</option></select></div>
-            <div id="mPg" class="mut small pgn" style="margin-bottom:8px"></div>
-            <div class="sp"></div>
-            <div class="row adv" style="gap:6px"><button onclick="mDl()">⬇ Главу</button><button onclick="mDlAll()" id="mDlAllB">⬇ Все</button></div>
-          </div>
+        <div class="card" style="margin-bottom:12px">
+          <button class="pri" id="mGo" style="font-size:18px;min-height:56px;width:100%" onclick="Manga.read()">▶ Читать</button>
+          <div id="mMsg" class="mut" style="margin-top:10px;text-align:center"></div>
+          <div id="mRows"></div>
+          <div class="row adv" style="gap:8px;margin-top:14px;flex-wrap:wrap"><button onclick="mDl()">⬇ Скачать главу</button><button onclick="mDlAll()" id="mDlAllB">⬇ Скачать все</button></div>
         </div>
-        <div class="reader" id="reader"></div>
         <div class="eps" id="chs" style="grid-template-columns:repeat(auto-fill,minmax(64px,1fr))"></div>
         <div class="rel" id="mrel"></div>
       </div>
@@ -352,7 +334,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
 </main>
 <div class="toast" id="toast"></div>
 
-<script src="/static/side.js?v=2"></script>
+<script src="/static/side.js?v=2"></script><script src="/static/reader.js?v=2"></script><script src="/static/manga.js?v=2"></script>
 <script>
 const $=s=>document.querySelector(s);
 // MangaLib covers want a referer (any page is fine) — send the app's own address; other sites get none
@@ -403,7 +385,7 @@ async function suggest(v){
   const exact=sgItems.some(a=>qw.every(w=>lw((a.russian||'')+' '+(a.name||'')).includes(w)));
   const vids=!isUrl(v)&&(CAT==='film'||CAT==='series'),auto=vids&&!exact&&qw.length>=2;
   const vsBtn=vids&&!auto?`<div class="ddmsg"><button onclick="event.stopPropagation();vidSearch()">🔎 Искать «${esc(v)}» прямо на видеосайтах</button></div>`:'';
-  if(!sgItems.length&&!auto){dd.innerHTML=`<div class="ddmsg">${total?`Среди ${ORIG==='ru'?'наших':'зарубежных'} не нашлось — выберите «Все».`:'Ничего не нашлось. Попробуйте другое написание (или английское название). Ссылку можно вставить сюда же.'}</div>`+vsBtn+'<div id="vsr"></div>';return}
+  if(!sgItems.length&&!auto){dd.innerHTML=`<div class="ddmsg">${total?`${KFS[CAT]?'С таким видом':'Среди '+(ORIG==='ru'?'наших':'зарубежных')} не нашлось — выберите «Все».`:'Ничего не нашлось. Попробуйте другое написание (или английское название). Ссылку можно вставить сюда же.'}</div>`+vsBtn+'<div id="vsr"></div>';return}
   dd.innerHTML=(auto?'<div id="vsr"></div>':'')+(other?`<div class="ddmsg">Нашлось в разделе «${{film:'Фильмы',series:'Сериалы',anime:'Аниме',manga:'Манга'}[other]}»</div>`:'')+sgItems.map((a,i)=>`<div class="sg" data-i="${i}">
     <img src="${esc(a.thumb||'')}" referrerpolicy="${rp(a.thumb||'')}" onerror="this.style.visibility='hidden'">
     <div style="min-width:0"><div class="t">${esc(a.russian)}</div>
@@ -429,7 +411,7 @@ async function vidSearch(top){const v=q.value.trim(),my=sgSeq;const el=$('#vsr')
     :(top?'':'<div class="ddmsg">На видеосайтах тоже не нашлось.</div>');
   el.querySelectorAll('[data-v]').forEach(d=>d.onclick=e=>{e.stopPropagation();dd.classList.remove('open');playRaw(VS[+d.dataset.v])})}
 function playRaw(x,startAt){const t=shortT(x.title);
-  saveProgress();mSave();M=null;showTab('player');view('video');setMode(false);
+  saveProgress();mSave();M=null;Manga.stop();showTab('player');view('video');setMode(false);
   if(hls){hls.destroy();hls=null} v.pause();v.removeAttribute('src');v.load();
   P={link:true,meta:{id:'v:'+x.url,russian:t,cat:'film',kind:'Видео',poster:ytThumb(x.url)},ep:null,found:[x],fi:0,part:0};
   renderInfo(P.meta);$('#rel').innerHTML='';document.title=t;vmsg('Открываю видео…',true);playVariant(0,startAt||0)}
@@ -449,13 +431,18 @@ const CATS={
   film:{ph:'Название фильма (можно по-русски) или ссылка',ic:'🎬',t:'Найдите фильм в поиске сверху',
     s:'Выберите фильм — программа сама найдёт его на YouTube, Rutube, VK или Mail.ru и включит. Место просмотра запоминается.<br>Ищутся фильмы с русской озвучкой — и советские, и зарубежные.'},
   manga:{ph:'Название манги, манхвы или маньхуа',ic:'📖',t:'Найдите мангу в поиске сверху',
-    s:'Главы берутся из MangaLib (русские переводы) и MangaDex (много языков). Читать можно лентой или по странице, место чтения запоминается.<br>Главы можно скачать: каждая сохранится файлом .cbz, его открывает любая читалка комиксов.'}};
+    s:'Поиск идёт сразу по восьми сайтам, русским и английским; читалка открывается на весь экран. Язык, источник и вид страницы меняются кнопкой ⚙, место чтения запоминается.<br>Главы можно скачать: каждая сохранится файлом .cbz, его открывает любая читалка комиксов.'}};
 let CAT='film';                     // the app always starts on «Фильмы»
 let ORIG=localStorage.getItem('orig')||'';
 const hasOrig=()=>CAT==='film'||CAT==='series';
 /* «Наши» = made in the USSR/Russia (server: Wikidata country); «Зарубежные» = the rest */
-const fo=a=>!ORIG||!hasOrig()||(ORIG==='ru'?a.ours===true:a.ours!==true);
-function showOrig(){$('#orig').style.display=hasOrig()?'':'none';
+/* the same place for the other sections: kind of anime, kind of manga */
+const KFS={anime:[['','Все'],['Сериал|ONA','Сериалы'],['Фильм','Фильмы'],['OVA|Спешл|Клип','OVA и спешлы']],manga:[['','Все'],['Манга','Манга'],['Манхва','Манхва'],['Маньхуа','Маньхуа']]};
+const KF={anime:'',manga:''};const kf=(a,c)=>!KF[c]||new RegExp(KF[c],'i').test(a.kind||'');
+const fo=a=>KFS[CAT]?kf(a,CAT):!ORIG||!hasOrig()||(ORIG==='ru'?a.ours===true:a.ours!==true);
+function showOrig(){$('#orig').style.display=hasOrig()?'':'none';const k=$('#kf'),l=KFS[CAT];k.style.display=l?'':'none';
+  if(l){k.innerHTML=l.map(([x,t])=>`<button data-k="${x}" class="${KF[CAT]===x?'on':''}">${t}</button>`).join('');
+    k.querySelectorAll('button').forEach(b=>b.onclick=e=>{e.stopPropagation();KF[CAT]=b.dataset.k;showOrig();if(q.value.trim().length>1&&!isUrl(q.value)){dd.classList.add('open');suggest(q.value.trim())}})}
   document.querySelectorAll('#orig button').forEach(x=>x.classList.toggle('on',x.dataset.o===ORIG))}
 document.querySelectorAll('#orig button').forEach(b=>b.onclick=e=>{e.stopPropagation();ORIG=b.dataset.o;localStorage.setItem('orig',ORIG);showOrig();
   if(q.value.trim().length>1&&!isUrl(q.value)){dd.classList.add('open');suggest(q.value.trim())}if(F.items&&F.items.length)fShow()});
@@ -528,20 +515,18 @@ v.addEventListener('ended',()=>{saveProgress();if(!P)return;
   if(P.series&&cur&&cur.range&&$('#autoNext').checked){const l=seEps(P.se.s);if(l.includes(cur.range[1]+1))return playSE(P.se.s,cur.range[1]+1,0)}
   if((P.ep||P.series)&&$('#autoNext').checked)stepEp(1)});
 document.addEventListener('keydown',e=>{if(!$('#t-player').classList.contains('on')||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;
-  if(M&&$('#mMain').style.display!=='none'){const single=$('#mMode').value==='single';
-    if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();const d=e.key==='ArrowRight'?1:-1;single?mPage(d):mStep(d)}
-    else if(single&&e.key===' '){e.preventDefault();mPage(1)}
-    return}
+  if(M&&$('#mMain').style.display!=='none'||Reader.isOpen())return;       // the reader has its own keys
   if(e.key===' '){e.preventDefault();v.paused?v.play():v.pause()}
   else if(e.key==='ArrowRight')v.currentTime+=10;else if(e.key==='ArrowLeft')v.currentTime-=10;
   else if(e.key==='f'||e.key==='а')toggleFs();
   else if(e.key==='Escape'&&Side.isOpen())Side.close();
+  else if(e.key==='Escape')$('#vbox').classList.remove('wide');
   else if(e.key==='n'||e.key==='т')stepEp(1)});
 
 function setMode(series){$('#own').style.display='none';$('#cSeason').style.display='none';$('#alt').style.display='none';['#cPlayer','#cDub','#cNav','#cAuto','#cDl','#eps','#dubInfo'].forEach(s=>$(s).style.display=series?'':'none')}
 
 async function openTitle(a){
-  saveProgress();mSave();M=null;showTab('player');view('video');setMode(true);
+  saveProgress();mSave();M=null;Manga.stop();showTab('player');view('video');setMode(true);
   if(hls){hls.destroy();hls=null} v.pause();v.removeAttribute('src');
   P={meta:a,variants:[],variant:null,eps:[],ep:null,q:'1080'};
   renderInfo(a);$('#rel').innerHTML='';vmsg('Ищу озвучки во всех плеерах…',true);
@@ -624,7 +609,7 @@ function renderShelf(){
   const cur=P&&P.meta&&P.meta.id?String(P.meta.id):'';
   fill($('#shelf2'),list.filter(t=>String(t.id)!==cur).slice(0,12),'Вы смотрели');
 }
-function goHome(){saveProgress();mSave();M=null;if(hls){hls.destroy();hls=null}v.pause();v.removeAttribute('src');v.load();P=null;
+function goHome(){saveProgress();mSave();M=null;Manga.stop();if(hls){hls.destroy();hls=null}v.pause();v.removeAttribute('src');v.load();P=null;
   showTab('player');view('empty');document.title='Кино дома';renderShelf()}
 let REL=[], REL_EL='#rel';
 function renderRel(list,showMinor,el){
@@ -648,11 +633,11 @@ function renderRel(list,showMinor,el){
 function renderInfo(a,el){
   const c=a.cat||'anime', g=(a.genres||[]).join(', ');
   const kv=(c==='manga'?[['Год',a.year],['Тип',a.kind],['Статус',a.status],['Жанр',g],['Автор',a.director],['Оценка',a.score?'★ '+a.score:''],
-      ['Переводы',a.sources?a.sources.map(s=>s.name+(s.src==='md'?' ('+(s.langs||[]).length+' яз.)':'')).join(', '):'']]:
+      ['Читать на',a.sources?a.sources.map(s=>s.name).join(', '):'']]:
     c==='film'||c==='series'?[['Год',a.year],['Тип',a.kind],['Статус',a.status],['Сезоны',a.seasons],['Эпизоды',a.episodes],['Жанр',g],
       ['Режиссёр',a.director],['В ролях',/[а-яё]/i.test(a.stars||'')?a.stars:''],['Канал',a.studio],['Оценка',a.score?'★ '+a.score:'']]:
     [['Год',a.year],['Тип',a.kind],['Эпизоды',a.episodes],['Жанр',g],['Режиссёр',a.director],['Студия',a.studio],['Оценка',a.score?'★ '+a.score:'']]).filter(x=>x[1]);
-  const site=/shikimori/.test(a.url||'')?'Shikimori':/imdb/.test(a.url||'')?'IMDb':/mangalib/.test(a.url||'')?'MangaLib':/mangadex/.test(a.url||'')?'MangaDex':'Wikidata';
+  const site=/shikimori/.test(a.url||'')?'Shikimori':/imdb/.test(a.url||'')?'IMDb':/mangalib/.test(a.url||'')?'MangaLib':/mangadex/.test(a.url||'')?'MangaDex':/remanga/.test(a.url||'')?'ReManga':'Wikidata';
   $(el||'#info').innerHTML=`${a.poster?`<img class="poster" src="${esc(a.poster)}" referrerpolicy="${rp(a.poster)}" onerror="this.remove()">`:''}
     <div class="tt">${esc(a.russian||a.title)}</div><div class="mut small">${esc(a.name&&a.name!==a.russian?a.name:'')}</div>
     <div class="kv">${kv.map(x=>`<span>${x[0]}</span><span>${esc(x[1])}</span>`).join('')}</div>
@@ -676,7 +661,7 @@ function openSite(url){if(hls){hls.destroy();hls=null}v.pause();$('#url').value=
 function playLink(src,kind,title,keep,page,startAt){
   saveProgress();showTab('player');view('video');
   if(keep&&P&&P.meta&&P.meta.id){const m=P.meta,res=P.resume;setMode(false);$('#own').style.display='';P={link:true,meta:m,ep:null,page:page||null,resume:res};title=m.russian}
-  else{mSave();M=null;setMode(false);P={link:true,meta:{russian:title},ep:null};renderInfo({russian:title})}
+  else{mSave();M=null;Manga.stop();setMode(false);P={link:true,meta:{russian:title},ep:null};renderInfo({russian:title})}
   $('#selQ').innerHTML='<option>авто</option>';vmsg('Открываю…',true);attach(src,kind,startAt||0);document.title=title;
   if(startAt>5)toast('Продолжаю с '+dur(startAt));
 }
@@ -700,7 +685,7 @@ function ownWin(){const u=ownU();if(u)openSite(u)}
 
 /* ---------- films & series ---------- */
 async function openMovie(a){
-  saveProgress();mSave();M=null;showTab('player');view('video');setMode(false);$('#alt').style.display='none';
+  saveProgress();mSave();M=null;Manga.stop();showTab('player');view('video');setMode(false);$('#alt').style.display='none';
   if(hls){hls.destroy();hls=null} v.pause();v.removeAttribute('src');v.load();
   P={link:true,meta:{...a},ep:null,found:[],fi:0,part:0,al:(histOf(a.id)||{}).al||'ru'};renderInfo(a);$('#rel').innerHTML='';$('#selQ').innerHTML='<option>авто</option>';
   vmsg(`Ищу «${esc(a.russian)}»…`,true);showOwnResume(a.id);document.title=a.russian;renderShelf();
@@ -831,7 +816,9 @@ async function dlNow(){const c=sideCtx();if(!P||!c)return;const sub=Side.subFor(
 function dlSaid(r){if(!r||r.error)return toast(r?r.error:'Не получилось');toast('Скачиваю'+(Side.sub()?' вместе с субтитрами':'')+' — смотрите вкладку «Загрузки»');poll()}
 function langRow(){const c=sideCtx(),b=$('#langRow');if(!c||M){b.style.display='none';return}b.style.display='';
   b.innerHTML=Side.rows(c).replace(/<\/div>$/,`<div class="r"><span></span><div class="row" style="gap:8px"><button onclick="dlNow()" ${c.canDl?'':'disabled'}>⬇ Скачать</button><button onclick="Side.toggle()">⚙ Источник, качество, скорость…</button></div></div></div>`);Side.bind(b)}
-function toggleFs(){document.fullscreenElement?document.exitFullscreen():$('#vbox').requestFullscreen()}
+/* a window that does not allow full screen gets the video over the whole page */
+function toggleFs(){const b=$('#vbox');if(document.fullscreenElement)return document.exitFullscreen();if(b.classList.contains('wide'))return b.classList.remove('wide');
+  b.requestFullscreen().catch(()=>b.classList.add('wide'))}
 Side.init({video:v,box:$('#vbox'),ctx:sideCtx,setAudio,rows:langRow,setQuality:sideQuality,download:dlNow,toast,web:()=>{Side.close();showOwn()},
   pickSource:i=>{saveProgress();P.part=0;playVariant(i,P.se||(P.found[i]||{}).parts||(P.found[P.fi]||{}).parts?0:v.currentTime)},
   pickDub:i=>{const x=P.variants[i];$('#selPlayer').value=x.provider;fillDubs(x);chooseVariant(x)}});
@@ -886,125 +873,34 @@ function stepSE(d){if(!P||!P.series||!P.se)return;const list=seEps(P.se.s),i=lis
   if(si>=0&&si<ss.length){const ns=ss[si];const l2=seEps(ns);return playSE(ns,d>0?l2[0]:l2[l2.length-1],0)}
   toast(d>0?'Это последняя серия':'Это первая серия')}
 
-/* ---------- manga reader ---------- */
-let M=null, mObs=null, mTimer=null;          // M = {meta, sources, src, lang, chs, ci, ch, ver, pages, pg}
-const rd=$('#reader');
-const LANGN={ru:'Русский',en:'English',uk:'Українська',ja:'日本語','es-la':'Español (LA)',es:'Español','pt-br':'Português (BR)',
-  fr:'Français',de:'Deutsch',pl:'Polski',it:'Italiano',id:'Indonesia',vi:'Tiếng Việt',tr:'Türkçe',ar:'العربية',th:'ไทย',ko:'한국어','zh':'中文','zh-hk':'中文 (HK)'};
-const rSpin=t=>`<div class="rmsg"><div class="row" style="justify-content:center"><div class="spin"></div>${t}</div></div>`;
-async function openManga(a){
-  saveProgress();mSave();showTab('player');view('manga');if(hls){hls.destroy();hls=null}v.pause();P=null;
-  M={meta:{...a,cat:'manga'},sources:[],chs:[],ch:null,ver:null,pages:[],pg:0};
-  renderInfo(M.meta,'#minfo');$('#mrel').innerHTML='';$('#chs').innerHTML='';
-  $('#mSrc').innerHTML=$('#mLang').innerHTML=$('#mVer').innerHTML=$('#mCh').innerHTML='';$('#mPg').textContent='';
-  $('#mMode').value=localStorage.getItem('mmode')||'strip';
-  rd.className='reader';rd.innerHTML=rSpin('Ищу главы в MangaLib и MangaDex…');document.title=a.russian;
-  const d=await api('/api/manga/info?id='+encodeURIComponent(a.id));
-  if(!M||M.meta.id!==a.id)return;
-  if(d.error){rd.innerHTML=`<div class="rmsg">Ошибка: ${esc(d.error)}</div>`;return}
-  d.cat='manga';M.meta=d;M.sources=d.sources||[];renderInfo(d,'#minfo');renderRel(d.related||[],false,'#mrel');
-  const last=histOf(d.id);
-  $('#mSrc').innerHTML=M.sources.map((x,i)=>`<option value="${i}">${esc(x.name)}${x.src==='lib'?' · рус.':' · '+(x.langs||[]).length+' яз.'}</option>`).join('');
-  let si=last&&last.srcid?M.sources.findIndex(x=>x.id===last.srcid):0;if(si<0)si=0;$('#mSrc').value=String(si);
-  await mPickSrc(M.sources[si],last,true);
-}
-async function mPickSrc(src,last,announce){
-  if(!src){rd.innerHTML='<div class="rmsg">Этой манги нет ни в одном источнике.</div>';return}
-  M.src=src;const order=['ru','en','uk'];
-  const ls=src.src==='md'?[...(src.langs||[])].sort((a,b)=>(order.indexOf(a)+1||9)-(order.indexOf(b)+1||9)):['ru'];
-  $('#mLangW').style.display=src.src==='md'?'':'none';
-  $('#mLang').innerHTML=ls.map(l=>`<option value="${esc(l)}">${esc(LANGN[l]||l)}</option>`).join('');
-  M.lang=last&&last.lang&&ls.includes(last.lang)?last.lang:(ls[0]||'ru');$('#mLang').value=M.lang;
-  await mLoadChs(last,announce);
-}
-async function mLoadChs(last,announce){
-  const my=M;rd.className='reader';rd.innerHTML=rSpin('Загружаю список глав…');
-  const chs=await api(`/api/manga/chapters?id=${encodeURIComponent(M.src.id)}&lang=${encodeURIComponent(M.lang)}`);
-  if(M!==my)return;
-  if(chs.error||!chs.length){M.chs=[];$('#chs').innerHTML=$('#mCh').innerHTML=$('#mVer').innerHTML='';$('#mPg').textContent='';
-    rd.innerHTML=`<div class="rmsg">${chs.error?'Ошибка: '+esc(chs.error):'В этом источнике на этом языке глав нет.'}<br>Выберите другой источник или язык сверху.</div>`;return}
-  M.chs=chs;
-  $('#mCh').innerHTML=chs.map((c,i)=>`<option value="${i}">${c.vol?'Т.'+esc(c.vol)+' ':''}Гл. ${esc(c.n)}${c.title?' — '+esc(c.title.slice(0,40)):''}</option>`).join('');
-  $('#chs').innerHTML=chs.map((c,i)=>`<button data-i="${i}" title="${esc((c.vol?'Том '+c.vol+', ':'')+'глава '+c.n+(c.title?': '+c.title:''))}">${esc(c.n)}</button>`).join('');
-  $('#chs').querySelectorAll('button').forEach(b=>b.onclick=()=>{mOpen(+b.dataset.i,0);mTop()});
-  $('#mDlAllB').textContent=`⬇ Все (${chs.length})`;
-  let i=0,pg=0;
-  if(last&&last.n!=null){const k=chs.findIndex(c=>String(c.n)===String(last.n));
-    if(k>=0){const done=last.d&&last.t>=last.d;
-      if(done&&k<chs.length-1)i=k+1;else{i=k;pg=done?0:Math.max(0,(last.t||1)-1)}
-      if(announce)toast(pg>0?`Продолжаю: глава ${chs[i].n}, стр. ${pg+1}`:`Глава ${chs[i].n}`)}}
-  if(last&&last.group)M.ver={group:last.group};
-  mOpen(i,pg);
-}
-async function mOpen(i,pg){
-  mSave();const c=M.chs[i];if(!c)return;
-  M.ci=i;M.ch=c;$('#mCh').value=String(i);
-  const prefer=M.ver&&M.ver.group;const ver=c.versions.find(x=>x.group===prefer)||c.versions[0];M.ver=ver;
-  $('#mVer').innerHTML=c.versions.map((x,k)=>`<option value="${k}">${esc(x.group)}${x.pages?' · '+x.pages+' стр.':''}</option>`).join('');
-  $('#mVer').value=String(c.versions.indexOf(ver));mMarkChs();await mLoadPages(pg);
-}
-async function mLoadPages(pg){
-  const vid=M.ver.id;M.pages=[];rd.className='reader';rd.innerHTML=rSpin('Загружаю страницы…');$('#mPg').textContent='';
-  const r=await api('/api/manga/pages?ch='+encodeURIComponent(vid));
-  if(!M||!M.ver||M.ver.id!==vid)return;
-  if(r.error||!r.length){rd.innerHTML=`<div class="rmsg">${r.error?'Ошибка: '+esc(r.error):'В этом переводе нет страниц.'}<br>Выберите другой перевод или источник.</div>`;return}
-  M.pages=r;M.pg=Math.min(pg||0,r.length-1);M.bad=0;mRender();
-  document.title=`${M.meta.russian} — глава ${M.ch.n}`;mSave();
-}
-const mImg=(u,i,lazy)=>`<img src="${esc(u)}" data-i="${i}" referrerpolicy="no-referrer" ${lazy?'loading="lazy"':''} style="min-height:70vh;min-width:40%" onload="this.style.minHeight=this.style.minWidth=''" onerror="mBad(this)" alt="">`;
-function mBad(img){if(!M)return;M.bad=(M.bad||0)+1;const n=+img.dataset.i+1;
-  img.outerHTML=`<div class="pbad" data-i="${img.dataset.i}">Страница ${n} не загрузилась.${M.src.src==='md'?' У лицензионной манги MangaDex часто удаляет страницы — выберите другой перевод или источник MangaLib.':' Попробуйте другой перевод.'}</div>`}
-function mNav(){return `<div class="rend">${M.ci>0?'<button onclick="mStep(-1)">◀ Предыдущая глава</button>':''}${M.ci<M.chs.length-1?'<button class="pri" onclick="mStep(1)">Следующая глава ▶</button>':'<span class="mut">Это последняя глава</span>'}</div>`}
-function mRender(){
-  if(!M||!M.pages.length)return;
-  const single=$('#mMode').value==='single';
-  if(mObs){mObs.disconnect();mObs=null}
-  if(single){rd.className='reader single';rd.innerHTML=mImg(M.pages[M.pg],M.pg,false)+(M.pg===M.pages.length-1?mNav():'');
-    rd.onclick=e=>{if(e.target.closest('button'))return;const b=rd.getBoundingClientRect();mPage(e.clientX-b.left<b.width/3?-1:1)};
-    if(M.pages[M.pg+1])(new Image()).src=M.pages[M.pg+1];
-  }else{rd.className='reader';rd.onclick=null;
-    rd.innerHTML=M.pages.map((u,i)=>mImg(u,i,i>M.pg+2)).join('')+mNav();
-    mObs=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){M.pg=+e.target.dataset.i;mPgLbl();mSaveSoon()}}),{rootMargin:'-45% 0px -45% 0px'});
-    const obs=mObs;setTimeout(()=>{if(mObs===obs)rd.querySelectorAll('img,.pbad').forEach(x=>obs.observe(x))},M.pg>0?2500:800);
-    if(M.pg>0){const before=[...rd.querySelectorAll('img')].slice(0,M.pg+1);
-      Promise.all(before.map(im=>im.complete?1:new Promise(r=>{im.onload=im.onerror=r}))).then(()=>{
-        const t=rd.querySelector(`[data-i="${M.pg}"]`);if(t)t.scrollIntoView({block:'start'})})}
-  }
-  mPgLbl();
-}
-function mPgLbl(){if(M&&M.pages.length)$('#mPg').textContent=`стр. ${M.pg+1} / ${M.pages.length}`}
-function mTop(){window.scrollTo({top:Math.max(0,$('#mMain').offsetTop-70)})}
-function mPage(d){if(!M||!M.pages.length)return;const n=M.pg+d;
-  if(n<0){if(M.ci>0)mStep(-1);return}
-  if(n>=M.pages.length){mStep(1);return}
-  M.pg=n;mRender();mTop();mSaveSoon()}
-function mStep(d){if(!M||!M.chs.length)return;const i=M.ci+d;
-  if(i<0||i>=M.chs.length){toast(d>0?'Это последняя глава':'Это первая глава');return}
-  mOpen(i,0);mTop()}
-function mData(){if(!M||!M.ch||!M.pages.length||!M.meta.id)return null;
-  return {id:String(M.meta.id),russian:M.meta.russian,thumb:M.meta.thumb||M.meta.poster,cat:'manga',kind:M.meta.kind,year:M.meta.year,
-    n:M.ch.n,t:M.pg+1,d:M.pages.length,srcid:M.src.id,lang:M.lang,group:M.ver.group}}
-function mSave(beacon){const x=mData();if(!x)return;clearTimeout(mTimer);
-  if(beacon)navigator.sendBeacon('/api/progress',JSON.stringify(x));else api('/api/progress',x);
+/* ---------- manga (static/manga.js finds it, static/reader.js shows it) ---------- */
+let M=null;
+function openManga(a){saveProgress();showTab('player');view('manga');if(hls){hls.destroy();hls=null}v.pause();P=null;
+  $('#mrel').innerHTML='';$('#chs').innerHTML='';document.title=a.russian;Manga.open(a)}
+let mDrawn=null;
+function mShow(){M=Manga.cur;if(!M)return;
+  renderInfo(M.meta,'#minfo');if(M.meta.related)renderRel(M.meta.related,false,'#mrel');
+  const ok=M.state==='ok';$('#mGo').disabled=!ok;$('#mGo').textContent=Manga.label();
+  $('#mMsg').innerHTML=ok?'':(M.state==='load'?'<span class="spin" style="display:inline-block;vertical-align:middle;margin-right:8px"></span>':'')+esc(M.msg);
+  if(!$('#mRows').contains(document.activeElement)||document.activeElement.tagName!=='SELECT'||mDrawn!==M.lang+M.state){$('#mRows').innerHTML=Manga.rows();Manga.bind($('#mRows'));mDrawn=M.lang+M.state}
+  $('#mDlAllB').textContent=`⬇ Скачать все (${M.chs.length})`;
+  const seen=(H.seen||{})['m:'+M.meta.id]||[];
+  $('#chs').innerHTML=M.chs.map((c,i)=>`<button data-i="${i}" class="${i===M.ci?'on':''} ${seen.includes(c.k)?'seen':''}" title="${esc((c.vol?'Том '+c.vol+', ':'')+'глава '+c.n+(c.title?': '+c.title:''))}">${esc(c.k)}</button>`).join('');
+  $('#chs').querySelectorAll('button').forEach(b=>b.onclick=()=>Manga.read(+b.dataset.i,0))}
+function mSaveX(x,leaving){
+  if(leaving)navigator.sendBeacon('/api/progress',JSON.stringify(x));else api('/api/progress',x);
   let t=histOf(x.id);if(!t){t={id:x.id};H.titles.unshift(t)}Object.assign(t,x,{updated:Date.now()/1000});
-  if(x.t>=x.d){const k='m:'+x.id,sn=H.seen[k]=H.seen[k]||[];if(!sn.includes(String(x.n))){sn.push(String(x.n));mMarkChs()}}}
-function mSaveSoon(){clearTimeout(mTimer);mTimer=setTimeout(()=>mSave(),1500)}
-window.addEventListener('beforeunload',()=>mSave(true));
-function mMarkChs(){if(!M)return;const seen=(H.seen||{})['m:'+M.meta.id]||[];
-  $('#chs').querySelectorAll('button').forEach(b=>{const c=M.chs[+b.dataset.i];b.classList.toggle('on',+b.dataset.i===M.ci);b.classList.toggle('seen',seen.includes(String(c.n)))})}
-$('#mSrc').onchange=()=>{mSave();mPickSrc(M.sources[+$('#mSrc').value],{n:M.ch?M.ch.n:null,t:1,d:0,group:null})};
-$('#mLang').onchange=()=>{mSave();M.lang=$('#mLang').value;mLoadChs({n:M.ch?M.ch.n:null,t:1,d:0})};
-$('#mVer').onchange=()=>{M.ver=M.ch.versions[+$('#mVer').value];mLoadPages(0)};
-$('#mCh').onchange=()=>{mOpen(+$('#mCh').value,0);$('#mCh').blur()};
-$('#mPrev').onclick=()=>mStep(-1);$('#mNext').onclick=()=>mStep(1);
-$('#mMode').onchange=()=>{localStorage.setItem('mmode',$('#mMode').value);mRender();$('#mMode').blur()};
-function mDlBody(list){return {title:M.meta.russian,thumb:M.meta.thumb||M.meta.poster,chapters:list}}
-function mDl(){if(!M||!M.ver)return;api('/api/manga/download',mDlBody([{id:M.ver.id,n:M.ch.n}])).then(r=>{toast(`Глава ${M.ch.n} — в загрузках (папка «Манга/${M.meta.russian}»)`);poll()})}
+  if(x.t>=x.d){const k='m:'+x.id,sn=H.seen[k]=H.seen[k]||[];const z=x.sn||String(x.n);if(!sn.includes(z))sn.push(z)}}
+const mSave=()=>{};                            // the reader saves its own place
+function mSend(list,t){api('/api/manga/download',{title:M.meta.russian,thumb:M.meta.thumb||M.meta.poster,chapters:list}).then(()=>{toast(t);poll()})}
+const mList=l=>l.map(c=>({id:Manga.version(c).id,n:c.n}));
+function mDl(){if(!M||!M.chs.length)return;const c=M.chs[M.ci];mSend(mList([c]),`Глава ${c.n} — в загрузках (папка «Манга/${M.meta.russian}»)`)}
 function mDlAll(){if(!M||!M.chs.length)return;
-  const from=M.ci>0&&confirm(`Скачать с текущей главы (${M.ch.n}) до конца — ${M.chs.length-M.ci} глав?\n\n«Отмена» — выбрать все ${M.chs.length} глав.`)?M.ci:0;
+  const from=M.ci>0&&confirm(`Скачать с текущей главы (${M.chs[M.ci].n}) до конца — ${M.chs.length-M.ci} глав?\n\n«Отмена» — выбрать все ${M.chs.length} глав.`)?M.ci:0;
   if(!from&&!confirm(`Скачать все ${M.chs.length} глав из ${M.src.name}? Каждая глава — отдельный файл .cbz.`))return;
-  const list=M.chs.slice(from).map(c=>{const x=c.versions.find(y=>y.group===M.ver.group)||c.versions[0];return {id:x.id,n:c.n}});
-  api('/api/manga/download',mDlBody(list)).then(()=>{toast(`В загрузках: ${list.length} глав`);poll()})}
+  mSend(mList(M.chs.slice(from)),`В загрузках: ${M.chs.length-from} глав`)}
+Manga.init({toast,last:id=>histOf(id),save:mSaveX,seen:id=>{H.seen=H.seen||{};return [...(H.seen['m:'+id]||[])]},change:()=>mShow(),
+  download:l=>{if(l.length<3||confirm(`Скачать ${l.length} глав? Каждая — отдельный файл .cbz.`))mSend(l,l.length>1?`В загрузках: ${l.length} глав`:`Глава ${l[0].n} — в загрузках`)}});
 
 /* ---------- «Новинки» ---------- */
 const FL={anime:[['ongoing','Онгоинги'],['popular','Популярные'],['new','Новинки'],['top','Лучшие']],

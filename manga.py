@@ -1,4 +1,4 @@
-"""Manga from two open APIs:
+"""Manga from two open APIs (six more sites are in mangasrc.py):
   • MangaLib (api.lib.social) — Russian translations, most complete for licensed hits;
     pages come from its own "download" image server, which needs no referer.
   • MangaDex (api.mangadex.org) — many languages; pages of licensed titles are often removed there.
@@ -7,9 +7,13 @@ Ids carry the source: "lib:4464--jujutsu-kaisen", "md:<uuid>".
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, TimeoutError, as_completed
 
-from providers import http_json
+import mangasrc
+from providers import UA, http_json
 
 API = "https://api.mangadex.org"
 COVERS = "https://uploads.mangadex.org/covers"
@@ -329,99 +333,194 @@ def lib_pages(vid):
 
 
 # ================================================================ unified
+ORDER = ["lib", "rm", "md", "mp", "sh", "wc", "mk", "fr"]            # whose card is shown when several sites have the title
+NAMES = {"lib": "MangaLib", "md": "MangaDex", **{s.id: s.name for s in mangasrc.ALL}}
+KINDS = {"manga": "Манга", "manhwa": "Манхва", "manhua": "Маньхуа"}
+_cards, _cache, _clock = {}, {}, threading.Lock()
+
+
+def _cached(key, fn, ttl=900):
+    with _clock:
+        hit = _cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    val = fn()
+    if val:
+        with _clock:
+            if len(_cache) > 300:
+                _cache.clear()
+            _cache[key] = (time.time(), val)
+    return val
+
+
 def _key(s):
-    return re.sub(r"[^0-9a-zа-яё]+", "", (s or "").lower())
+    return re.sub(r"[^0-9a-zа-яё]+", "", (s or "").lower()).replace("ё", "е")
 
 
-def suggest(q, adult=False, limit=10):
+def _keys(m):
+    return {k for k in map(_key, [m.get("russian"), m.get("name"), m.get("orig")] + list(m.get("names") or [])) if len(k) > 1}
+
+
+def _search(src, q, adult=False):
+    if src == "lib":
+        return _cached(f"s:lib:{q}", lambda: lib_suggest(q))
+    if src == "md":
+        return _cached(f"s:md:{q}", lambda: md_suggest(q, adult))
+    return _cached(f"s:{src}:{q}", lambda: mangasrc.BY_ID[src].search(q))
+
+
+def _together(jobs, wait):
+    """{key: result} of the calls that answered within `wait` seconds; a slow or broken site never holds the rest."""
+    ex = ThreadPoolExecutor(max(1, len(jobs)))
+    fs = {ex.submit(f): k for k, f in jobs.items()}
+    out = {}
+    try:
+        for f in as_completed(fs, timeout=wait):
+            try:
+                out[fs[f]] = f.result()
+            except Exception as e:
+                print("manga", fs[f], str(e)[:120])
+    except TimeoutError:
+        pass
+    ex.shutdown(wait=False, cancel_futures=True)
+    return out
+
+
+def lib_open(d_id):
+    """MangaLib's picture server refuses outside readers at times. Then the title is read from the other sites;
+    the catalog still works. Checked on one page, once in 30 minutes."""
+    def look():
+        try:
+            c = lib_chapters(d_id)
+            if not c:
+                return None
+            req = urllib.request.Request(lib_pages(c[0]["versions"][0]["id"][4:])[0], headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                return "yes" if r.status == 200 and r.headers.get("content-type", "").startswith("image/") else "no"
+        except urllib.error.HTTPError:
+            return "no"
+        except Exception:
+            return None
+    return _cached("lib_open", look, 1800) != "no"
+
+
+def _same(a, b):
+    return bool(_keys(a) & _keys(b)) and (not a.get("year") or not b.get("year") or abs(a["year"] - b["year"]) <= 1)
+
+
+def suggest(q, adult=False, limit=16):
     q = re.sub(r"\s+", " ", q).strip()
     if len(q) < 2:
         return []
     from catalog import SWAP
     tries = [q] + ([q.translate(SWAP)] if re.fullmatch(r"[A-Za-z\[\];',.` ]+", q) else [])
-    lib, md = [], []
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(4) as ex:
-        jobs = [(ex.submit(lib_suggest, t), ex.submit(md_suggest, t, adult)) for t in tries]
-        for f1, f2 in jobs:
-            for f, bucket in ((f1, lib), (f2, md)):
-                try:
-                    bucket += f.result()
-                except Exception:
-                    pass
-    keys = {_key(x["russian"]) for x in lib} | {_key(x["name"]) for x in lib} | {_key(x.get("orig")) for x in lib}
-    out, seen = [], set()
-    for m in lib + [m for m in md if _key(m["russian"]) not in keys and _key(m["name"]) not in keys]:
-        if m["id"] not in seen:
-            seen.add(m["id"])
-            out.append(m)
-    qk = {_key(t) for t in tries}
+    jobs = {(s, t): (lambda s=s, t=t: _search(s, t, adult)) for s in ORDER for t in tries
+            if t == q or s in ("lib", "rm")}
+    res, out = _together(jobs, 5), []
+    for s in ORDER:
+        for t in tries:
+            for m in res.get((s, t)) or []:
+                hit = next((x for x in out if x["id"] == m["id"] or m["src"] not in x["on"] and _same(x, m)), None)
+                if not hit:
+                    out.append({**m, "on": [m["src"]]})
+                elif hit["id"] != m["id"]:
+                    hit["on"].append(m["src"])
+                    hit["langs"] = list(dict.fromkeys(list(hit["langs"]) + list(m["langs"])))
+                    hit["has_ru"] = hit["has_ru"] or m["has_ru"]
+                    for k in ("kind", "year", "thumb", "poster", "score"):
+                        hit[k] = hit.get(k) or m.get(k)
+    qk = [_key(t) for t in tries]
 
     def rank(m):
-        names = [_key(m["russian"]), _key(m["name"]), _key(m.get("orig"))]
-        if any(n in qk for n in names):
-            return 0
-        if any(n.startswith(k) for n in names for k in qk if n):
-            return 1
-        return 2
+        names = _keys(m)
+        main = {_key(m["russian"]), _key(m["name"])}
+        return (0 if main & set(qk) else 1 if names & set(qk) else 2 if any(n.startswith(k) for n in main for k in qk if n and k) else
+                3 if any(k in n for n in main for k in qk if n and k) else 4, -len(m["on"]))
     out.sort(key=rank)
-    md_covers(out[:limit])
-    return out[:limit]
+    if any(rank(m)[0] < 4 for m in out):
+        out = [m for m in out if rank(m)[0] < 4 or m["src"] in ("lib", "md")]       # sites that answer with anything at all
+    out = out[:limit]
+    md_covers(out)
+    for m in out:
+        _cards[m["id"]] = m
+        m["where"] = [NAMES[s] for s in m["on"]]
+    return out
 
 
-def _find_lib(meta):
-    for t in (meta.get("russian"), meta.get("name")):
-        if not t:
-            continue
-        try:
-            for x in lib_suggest(t, 6):
-                if _key(x["russian"]) == _key(meta.get("russian")) or _key(x["name"]) == _key(meta.get("name")) \
-                        or _key(x.get("orig")) == _key(meta.get("name")):
-                    if not meta.get("year") or not x["year"] or abs(x["year"] - meta["year"]) <= 1:
-                        return x
-        except Exception:
-            pass
+def _find(src, meta):
+    """The same title on another site."""
+    ru = src in ("lib", "rm", "mp", "sh")
+    order = ("russian", "name", "orig") if ru else ("name", "orig")
+    for t in dict.fromkeys(meta.get(k) for k in order):
+        if t and (ru or not re.search(r"[а-яё]", t, re.I)):
+            hit = next((x for x in _search(src, t, True) if _same(x, meta)), None)
+            if hit:
+                return hit
     return None
 
 
-def _find_md(meta):
-    for t in (meta.get("orig"), meta.get("name"), meta.get("russian")):
-        if not t:
-            continue
-        try:
-            for x in md_suggest(t, True, 6):
-                if _key(x["name"]) in (_key(meta.get("name")), _key(meta.get("orig"))) or _key(x["russian"]) == _key(meta.get("russian")):
-                    if not meta.get("year") or not x["year"] or abs(x["year"] - meta["year"]) <= 1:
-                        return x
-        except Exception:
-            pass
-    return None
-
-
-def details(tid, adult=True):
+def details(tid, adult=True, hint=None):
     """Title card + the sources it can be read from: [{"src","id","name","langs"}]."""
+    return _cached(f"d:{tid}", lambda: _details(tid, adult, hint or {}))
+
+
+def _details(tid, adult, hint):
     src, sid = tid.split(":", 1) if ":" in tid else ("md", tid)
     if src == "lib":
         d = lib_details(sid)
-        other = _find_md(d)
-        d["sources"] = [{"src": "lib", "id": d["id"], "name": "MangaLib", "langs": ["ru"]}]
-        if other:
-            d["sources"].append({"src": "md", "id": other["id"], "name": "MangaDex", "langs": other["langs"]})
-    else:
+    elif src == "md":
         d = md_details(sid, adult)
-        other = _find_lib(d)
-        d["sources"] = [{"src": "md", "id": d["id"], "name": "MangaDex", "langs": d["langs"]}]
-        if other:
-            d["sources"].insert(0, {"src": "lib", "id": other["id"], "name": "MangaLib", "langs": ["ru"]})
+    elif src == "rm":
+        d = mangasrc.BY_ID["rm"].details(sid)
+    elif src in mangasrc.BY_ID:
+        d = dict(_cards.get(tid) or {})
+        if not d:
+            t = hint.get("name") or hint.get("russian") or ""
+            d = dict(next((x for x in (_search(src, t) if t else []) if x["id"] == tid), None) or
+                     {"id": tid, "src": src, "russian": hint.get("russian") or t, "name": t, "langs": mangasrc.BY_ID[src].langs,
+                      "cat": "manga", "kind": "", "year": None, "genres": []})
+    else:
+        raise ValueError("Такого источника нет")
+    jobs = {s: (lambda s=s: _find(s, d)) for s in ORDER if s != src}
+    if src == "lib":
+        jobs["open"] = lambda: "yes" if lib_open(sid) else "no"
+    found = _together(jobs, 8)
+    found[src] = {"id": tid if ":" in tid else "md:" + tid, "langs": d.get("langs") or []}
+    d["sources"] = [{"src": s, "id": found[s]["id"], "name": NAMES[s], "langs": found[s]["langs"]} for s in ORDER if found.get(s)]
+    shut = found.get("open") == "no" or src != "lib" and found.get("lib") and not lib_open(found["lib"]["id"][4:])
+    if shut:
+        d["sources"] = [x for x in d["sources"] if x["src"] != "lib"]
+    if not d.get("description"):               # a bare card: take the text from a site that has one
+        rich = next((x for x in d["sources"] if x["src"] in ("lib", "rm", "md") and x["src"] != src), None)
+        if rich:
+            try:
+                s2, i2 = rich["id"].split(":", 1)
+                r = lib_details(i2) if s2 == "lib" else md_details(i2) if s2 == "md" else mangasrc.BY_ID["rm"].details(i2)
+                for k in ("description", "genres", "director", "year", "kind", "status", "related", "score", "poster", "thumb"):
+                    d[k] = d.get(k) or r.get(k)
+            except Exception:
+                pass
     return d
 
 
 def chapters(tid, lang="ru"):
     src, sid = tid.split(":", 1)
-    return lib_chapters(sid) if src == "lib" else md_chapters(sid, lang)
+    if src == "lib":
+        f = lambda: lib_chapters(sid)
+    elif src == "md":
+        f = lambda: md_chapters(sid, lang)
+    else:
+        f = lambda: mangasrc.BY_ID[src].chapters(sid)
+    return _cached(f"c:{tid}:{lang if src == 'md' else ''}", f)
+
+
+def pages_info(vid, saver=False):
+    """[[url, width, height]] — the size is None where the site does not tell it."""
+    src, sid = vid.split(":", 1) if ":" in vid else ("md", vid)
+    if src in mangasrc.BY_ID:
+        return mangasrc.BY_ID[src].pages(sid)
+    return [[u, None, None] for u in (lib_pages(sid) if src == "lib" else md_pages(sid, saver))]
 
 
 def pages(vid, saver=False):
-    if vid.startswith("lib:"):
-        return lib_pages(vid[4:])
-    return md_pages(vid[3:] if vid.startswith("md:") else vid, saver)
+    return [p[0] for p in pages_info(vid, saver)]
