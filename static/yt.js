@@ -31,7 +31,7 @@ body.phone .ytx .ac button{min-height:46px;font-size:15px;padding:0 10px}body.ph
 
   function frame(body) {
     const link = mode === 'link';
-    A.el.innerHTML = `<div class="ytx"><div class="sg3">${[['video', 'Видео на YouTube'], ['channel', 'Каналы YouTube'], ['link', 'Ссылка с любого сайта']].map(([k, t]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${t}</button>`).join('')}</div>
+    A.el.innerHTML = `<div class="ytx"><div class="sg3">${[['video', 'Видео на YouTube'], ['channel', 'Каналы YouTube'], ['link', A.phone ? 'По ссылке' : 'Ссылка с любого сайта']].map(([k, t]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${t}</button>`).join('')}</div>
       ${link ? '' : `<div class="sf"><input data-q type="search" enterkeyhint="search" autocomplete="off" placeholder="${mode === 'channel' ? 'Название канала' : 'Что найти на YouTube'}" aria-label="Поиск на YouTube" value="${esc(q)}"><button data-s>Найти</button></div>`}${body || ''}</div>`;
     $$('[data-m]').forEach(b => {b.onclick = () => {mode = b.dataset.m;stack = [];view = null;open()}});
     if (A.link) A.link(link ? '' : null);

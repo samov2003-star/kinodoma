@@ -238,6 +238,25 @@ def fmt_eta(s):
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
+def side(f):
+    """The "p" of a video: the short side, so that an upright 360x640 is 360p, not 640p."""
+    w, h = f.get("width") or 0, f.get("height") or 0
+    return min(w, h) if w and h else h
+
+
+def phone_format(top):
+    """One ready file with picture and sound: 480p and better first, pieces of a stream before a plain file, not above `top`."""
+    def pick(ctx):
+        full = [f for f in ctx["formats"] if f.get("vcodec") != "none" and f.get("acodec") != "none"] or list(ctx["formats"])
+        ok = [f for f in full if 0 < side(f) <= top]
+        good = [f for f in ok if side(f) >= 480]
+        hls = lambda l: [f for f in l if "m3u8" in (f.get("protocol") or "")]
+        best = next((l for l in (hls(good), good, hls(ok), ok, full) if l), None)
+        if best:
+            yield best[-1]
+    return pick
+
+
 def ydl_opts(j, headers=None, fixed_title=None):
     o = j["opts"]
     lo, hi = j.get("span") or (0, 100)         # picture and sound are downloaded one after another: one common percent
@@ -293,8 +312,7 @@ def ydl_opts(j, headers=None, fixed_title=None):
         q = str(o.get("quality") or "")
         q = min(1080, int(q)) if q.isdigit() else 0
         top = q or 1080
-        good = f"b[height>=480][height<={top}][protocol*=m3u8]/b[height>=480][height<={top}]/" if top >= 480 else ""
-        opts.update(format=f"{good}b[height<={top}][protocol*=m3u8]/b[height<={top}]/b",
+        opts.update(format=phone_format(top),
                     format_sort=[f"res:{q or 720}", "proto:m3u8"], hls_prefer_native=True, postprocessors=[],
                     concurrent_fragment_downloads=8, fixup="never")
         if o.get("mode") == "audio":               # the sound as the site keeps it: there is nothing on the phone to make MP3 with
@@ -414,11 +432,11 @@ def pick_pairs(info, height, lang=None):
         aud = [f for f in fs if ok(f) and f.get("vcodec") == "none" and (hls or f.get("ext") == "m4a") and "drc" not in f["format_id"]]
         if not vid or not aud:
             continue
-        low = [f for f in vid if (f.get("height") or 0) <= height] or [min(vid, key=lambda f: f.get("height") or 0)]
+        low = [f for f in vid if side(f) <= height] or [min(vid, key=side)]
         base = lambda f: (f.get("language") or "").split("-")[0].lower()
         top = max(f.get("language_preference") or -1 for f in aud)
         a = [f for f in aud if lang and base(f) == lang] or [f for f in aud if (f.get("language_preference") or -1) == top]
-        out.append((max(low, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0)),
+        out.append((max(low, key=lambda f: (side(f), f.get("tbr") or 0)),
                     max(a, key=lambda f: ((f.get("audio_channels") or 2) <= 2, f.get("quality") or 0, f.get("tbr") or 0, f["format_id"]))))
     return out
 
@@ -440,7 +458,7 @@ def run_pair(j, url, fixed_title=None):
               and f.get("acodec") not in (None, "none")]
     if o.get("way") == "hls":                      # for tests
         pairs = pairs[-1:]
-    if not pairs or single and max(f.get("height") or 0 for f in single) >= 480:
+    if not pairs or single and max(map(side, single)) >= 480:
         return False
     if j["title"] == j["url"]:
         j["title"] = info.get("title") or j["title"]

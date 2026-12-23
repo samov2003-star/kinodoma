@@ -184,7 +184,7 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
 
 <script src="/static/hls.min.js"></script>
 <script src="/static/side.js?v=3"></script><script src="/static/reader.js?v=5"></script><script src="/static/manga.js?v=4"></script>
-<script src="/static/channels.js?v=1"></script><script src="/static/yt.js?v=1"></script>
+<script src="/static/channels.js?v=1"></script><script src="/static/yt.js?v=2"></script>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -566,7 +566,7 @@ async function dlRefresh(){clearTimeout(dlT);if(STACK[STACK.length-1]!=='vDl')re
     <button style="margin-top:8px;min-height:48px" onclick="dlCancel('${j.id}','${j.status}')">${j.status==='error'||j.status==='done'?'Убрать':'Отменить'}</button></div>`).join(''):'';
   const fl=Array.isArray(files)?files:[],ml=Array.isArray(mng)?mng:[];window.DLF=fl;window.DLM=ml;
   $('#dlFiles').innerHTML=(ml.length?'<h3>Манга</h3>'+ml.map((m,i)=>`<div class="it"><div style="min-width:0"><div class="t">${esc(m.title)}</div><div class="m">${Manga.chn(m.chapters.length)} · ${mb(m.size)}</div></div>
-    <div class="acts"><button onclick="Manga.readLocal(DLM[${i}].title,DLM[${i}].chapters)" aria-label="Читать">▶</button><button onclick="dlMDel(${i})" aria-label="Удалить">🗑</button></div></div>`).join(''):'')+(fl.length?'<h3>На телефоне</h3>':'')+(fl.length?fl.map((f,i)=>`<div class="it"><div style="min-width:0"><div class="t">${esc(f.name)}</div><div class="m">${mb(f.size)}</div></div>
+    <div class="acts"><button onclick="Manga.readLocal(DLM[${i}].title,DLM[${i}].chapters)" aria-label="Читать">▶</button><button onclick="dlMDel(${i})" aria-label="Удалить">🗑</button></div></div>`).join(''):'')+(fl.length?'<h3>На телефоне</h3>':'')+(fl.length?fl.map((f,i)=>`<div class="it"><div style="min-width:0"><div class="t">${esc(f.name)}</div><div class="m">${/\.(m4a|mp3)$/i.test(f.f)?'🎵 только звук · ':''}${mb(f.size)}</div></div>
     <div class="acts"><button onclick="playLocal(${i})" aria-label="Смотреть">▶</button><button onclick="dlDel(${i})" aria-label="Удалить">🗑</button></div></div>`).join('')
     :(act.length||ml.length?'':'<div class="empty">Пока ничего не скачано.<br>Скачать можно в карточке фильма, в плеере → «Другое видео» или кнопкой «Скачать с YouTube» на главной.</div>'));
   if(act.some(j=>j.status!=='error'&&j.status!=='done'))dlT=setTimeout(dlRefresh,2000)}
