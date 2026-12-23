@@ -86,6 +86,25 @@ def clean_err(e):
     return s.strip()[:400]
 
 
+WHY = (
+    (r"Unsupported URL", "Этот сайт программа напрямую не поддерживает" + (". Попробуйте ту же ссылку на компьютере: там программа ищет видео в плеере страницы" if MOBILE else "")),
+    (r"not a bot", "Сайт временно просит подтвердить, что вы не робот. Попробуйте позже"),
+    (r"log(ged)?.?in|cookies|account authentication|sign in|private|registered users|members", "Сайт показывает это видео только после входа в аккаунт — скачать его нельзя"),
+    (r"impersonat", "Этот сайт не отдаёт видео программам"),
+    (r"HTTP Error 404|removed|no longer available|video is unavailable|not found|does not exist|удален", "Видео удалено или ссылка неверная"),
+    (r"in your country|geo.?restrict|your location", "Видео недоступно в вашей стране"),
+    (r"HTTP Error 403|Forbidden", "Сайт отказал: видео закрыто или недоступно в вашей стране"),
+    (r"No video could be found|no video formats|no video in", "По этой ссылке нет видео"),
+    (r"timed out|getaddrinfo|Network is unreachable|Connection (reset|refused|aborted)", "Сайт не отвечает — проверьте интернет и попробуйте ещё раз"),
+)
+
+
+def plain_err(e):
+    """The reason in plain words for the person; the original text stays in the log."""
+    s = clean_err(e)
+    return next((t for r, t in WHY if re.search(r, s, re.I)), s)
+
+
 def safe_name(s, n=120):
     s = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", s or "video").strip(" .")
     return (s[:n].strip() or "video").replace("%", "%%")
@@ -271,10 +290,15 @@ def ydl_opts(j, headers=None, fixed_title=None):
         opts["http_headers"] = headers
     if MOBILE:                          # phone: no ffmpeg -> one ready file (video+sound), HLS joined natively
         # sites (VK) throttle one connection: HLS pieces are fetched 8 at a time, 720p is plenty on a phone
-        opts.update(format="b[height>=480][height<=1080][protocol*=m3u8]/b[height>=480][height<=1080]/"
-                           "b[height<=1080][protocol*=m3u8]/b[height<=1080]/b",
-                    format_sort=["res:720", "proto:m3u8"], hls_prefer_native=True, postprocessors=[],
+        q = str(o.get("quality") or "")
+        q = min(1080, int(q)) if q.isdigit() else 0
+        top = q or 1080
+        good = f"b[height>=480][height<={top}][protocol*=m3u8]/b[height>=480][height<={top}]/" if top >= 480 else ""
+        opts.update(format=f"{good}b[height<={top}][protocol*=m3u8]/b[height<={top}]/b",
+                    format_sort=[f"res:{q or 720}", "proto:m3u8"], hls_prefer_native=True, postprocessors=[],
                     concurrent_fragment_downloads=8, fixup="never")
+        if o.get("mode") == "audio":               # the sound as the site keeps it: there is nothing on the phone to make MP3 with
+            opts.update(format="ba[ext=m4a][protocol^=http]/ba[ext=mp3][protocol^=http]/ba[ext=m4a]/ba/b[height<=480]/b", format_sort=["lang", "abr"])
         opts.pop("ffmpeg_location", None)
         return opts
     if o.get("mode") == "audio":
@@ -1008,7 +1032,7 @@ def worker():
         except Exception as e:
             if MOBILE:
                 drop_parts(j)                      # hidden pieces would only eat the memory of the phone
-            j["status"], j["phase"], j["error"] = "error", "Ошибка", clean_err(e)
+            j["status"], j["phase"], j["error"] = "error", "Ошибка", plain_err(e)
             log("job error", j["url"], traceback.format_exc()[-800:])
         j["speed"] = j["eta"] = ""
         save_queue()
@@ -1024,7 +1048,7 @@ def analyze(url):
         with yt_dlp.YoutubeDL(o) as y:
             info = y.extract_info(url, download=False)
     except Exception as e:
-        return {"kind": "unsupported" if is_unsupported(e) else "error", "error": clean_err(e)}
+        return {"kind": "unsupported" if is_unsupported(e) else "error", "error": plain_err(e)}
     if info.get("_type") == "playlist" or info.get("entries") is not None:
         entries = []
         for i, en in enumerate(info.get("entries") or []):
@@ -1758,6 +1782,13 @@ class H(BaseHTTPRequestHandler):
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             try:
                 self._json(channels.videos(q["site"], q["id"], q.get("q", "").strip()))
+            except Exception as e:
+                self._json({"error": clean_err(e)[:160]})
+        elif u.path in ("/api/yt", "/api/yt/open"):
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            try:
+                self._json(channels.yt_search(q["q"].strip(), q.get("kind", "video"), q.get("len", ""), q.get("n", 40)) if u.path == "/api/yt" else
+                           channels.yt_open(q["id"], q.get("tab", "videos"), q.get("q", "").strip(), q.get("n", 40)))
             except Exception as e:
                 self._json({"error": clean_err(e)[:160]})
         elif u.path == "/api/manga/local":

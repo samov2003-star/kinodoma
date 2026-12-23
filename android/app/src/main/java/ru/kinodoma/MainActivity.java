@@ -207,6 +207,17 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> openExternal(u));
         }
 
+        /** The copied link, only when the person presses "Вставить". */
+        @JavascriptInterface
+        public String clip() {
+            try {
+                android.content.ClipData c = ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).getPrimaryClip();
+                return c == null || c.getItemCount() == 0 ? "" : String.valueOf(c.getItemAt(0).coerceToText(MainActivity.this));
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
         @JavascriptInterface
         public String startError() {
             try {

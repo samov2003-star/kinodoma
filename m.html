@@ -27,7 +27,7 @@ button:active{transform:scale(.97)}
 .mute{color:var(--mute)}.dim{color:var(--dim)}.small{font-size:14px}
 .view{display:none;min-height:100vh;padding:calc(12px + var(--st)) 16px calc(24px + var(--sb))}
 .view.on{display:block}
-@media(min-width:1000px){#vHome,#vTitle,#vDl{padding-left:max(16px,calc(50% - 560px));padding-right:max(16px,calc(50% - 560px))}}   /* tablet landscape: no stretched buttons */
+@media(min-width:1000px){#vHome,#vTitle,#vDl,#vYt{padding-left:max(16px,calc(50% - 560px));padding-right:max(16px,calc(50% - 560px))}}   /* tablet landscape: no stretched buttons */
 .logo{font-family:var(--mono);letter-spacing:.22em;font-size:14px;color:var(--mute);padding:6px 2px 14px;display:flex;align-items:center;gap:10px}
 .logo b{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;font-size:20px;letter-spacing:.18em}
 .logo .sp{flex:1}
@@ -125,6 +125,7 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
     <button data-c="film" class="on">Фильмы</button><button data-c="series">Сериалы</button>
     <button data-c="anime">Аниме</button><button data-c="manga">Манга</button>
   </div>
+  <button id="bYt" onclick="show('vYt');Yt.open()" style="display:none;width:100%;margin-bottom:14px;background:var(--panel)">⬇ Скачать с YouTube или по ссылке</button>
   <div class="orig" id="orig"><button data-o="">Все</button><button data-o="ru">Наши</button><button data-o="en">Зарубежные</button></div><div class="orig" id="kf" style="display:none;grid-template-columns:repeat(4,minmax(0,1fr))"></div>
   <label class="search"><input id="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Найти фильм"><button id="qx" onclick="clearQ()" style="display:none">✕</button></label>
   <div id="results" class="list"></div>
@@ -167,6 +168,11 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
   <div id="chBox"></div>
 </section>
 
+<section id="vYt" class="view">
+  <div class="bar"><button onclick="back()" aria-label="Назад">←</button><div class="bt">YouTube и ссылки</div><button onclick="openDl()" aria-label="Скачанное">⬇</button></div>
+  <div id="ytBox"></div>
+</section>
+
 <section id="vDl" class="view">
   <div class="bar"><button onclick="back()" aria-label="Назад">←</button><div class="bt">Скачанное</div></div>
   <div id="dlJobs"></div><div id="dlFiles" class="list"></div>
@@ -178,7 +184,7 @@ select.sel{width:100%;height:58px;border-radius:var(--r);background:var(--panel)
 
 <script src="/static/hls.min.js"></script>
 <script src="/static/side.js?v=3"></script><script src="/static/reader.js?v=5"></script><script src="/static/manga.js?v=4"></script>
-<script src="/static/channels.js?v=1"></script>
+<script src="/static/channels.js?v=1"></script><script src="/static/yt.js?v=1"></script>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -199,7 +205,7 @@ function render(){const id=STACK[STACK.length-1];document.querySelectorAll('.vie
   if(!play){if(!v.paused)v.pause();keepAwake(false)}
   if(id==='vHome')loadHome();window.scrollTo(0,id==='vTitle'?0:window.scrollY)}
 function back(){if(Reader.back())return true;if(Side.isOpen()){Side.close();return true}if($('#sheet').classList.contains('on')){closeSheet();return true}
-  if(STACK[STACK.length-1]==='vCh'&&Channels.back())return true;
+  if(STACK[STACK.length-1]==='vCh'&&Channels.back()||STACK[STACK.length-1]==='vYt'&&Yt.back())return true;
   if(STACK.length<=1){if($('#q').value){clearQ();return true}return false}
   const id=STACK.pop();if(id==='vPlayer'){saveProgress();stopVideo()}render();
   if(STACK[STACK.length-1]==='vTitle')refreshTitle();return true}
@@ -544,10 +550,11 @@ function mInit(){Manga.init({phone:true,simple:!DL,toast,last:id=>histOf(id),sav
 mInit();
 
 Channels.init({el:$('#chBox'),play:x=>playRaw(x,0),toast});
+Yt.init({el:$('#ytBox'),play:x=>playRaw(x,0),toast,said:r=>dlSaid(r),phone:true});
 
 /* ---------- downloads (version "Кино дома +") ---------- */
 DL=false;let dlT=0;
-api('/api/settings').then(s=>{SET=s;DL=!!s.downloads;mInit();showOrig();$('#bSide').style.display=DL?'':'none';$('#bDl').style.display=DL?'':'none'});
+api('/api/settings').then(s=>{SET=s;DL=!!s.downloads;mInit();showOrig();$('#bSide').style.display=DL?'':'none';$('#bDl').style.display=$('#bYt').style.display=DL?'':'none'});
 const mb=b=>b>1e9?(b/1e9).toFixed(1)+' ГБ':Math.round(b/1e6)+' МБ';
 function openDl(){show('vDl');dlRefresh()}
 async function dlRefresh(){clearTimeout(dlT);if(STACK[STACK.length-1]!=='vDl')return;
@@ -561,7 +568,7 @@ async function dlRefresh(){clearTimeout(dlT);if(STACK[STACK.length-1]!=='vDl')re
   $('#dlFiles').innerHTML=(ml.length?'<h3>Манга</h3>'+ml.map((m,i)=>`<div class="it"><div style="min-width:0"><div class="t">${esc(m.title)}</div><div class="m">${Manga.chn(m.chapters.length)} · ${mb(m.size)}</div></div>
     <div class="acts"><button onclick="Manga.readLocal(DLM[${i}].title,DLM[${i}].chapters)" aria-label="Читать">▶</button><button onclick="dlMDel(${i})" aria-label="Удалить">🗑</button></div></div>`).join(''):'')+(fl.length?'<h3>На телефоне</h3>':'')+(fl.length?fl.map((f,i)=>`<div class="it"><div style="min-width:0"><div class="t">${esc(f.name)}</div><div class="m">${mb(f.size)}</div></div>
     <div class="acts"><button onclick="playLocal(${i})" aria-label="Смотреть">▶</button><button onclick="dlDel(${i})" aria-label="Удалить">🗑</button></div></div>`).join('')
-    :(act.length||ml.length?'':'<div class="empty">Пока ничего не скачано.<br>Скачать можно в карточке фильма или в плеере → «Другое видео».</div>'));
+    :(act.length||ml.length?'':'<div class="empty">Пока ничего не скачано.<br>Скачать можно в карточке фильма, в плеере → «Другое видео» или кнопкой «Скачать с YouTube» на главной.</div>'));
   if(act.some(j=>j.status!=='error'&&j.status!=='done'))dlT=setTimeout(dlRefresh,2000)}
 async function dlCancel(id,st){if(st!=='error'&&st!=='done'&&!confirm('Отменить скачивание?'))return;await api(st==='error'||st==='done'?'/api/clear':'/api/cancel',{id,ids:[id]});dlRefresh()}
 async function dlMDel(i){const m=DLM[i];if(!m||!confirm(`Удалить с телефона «${m.title}» — ${Manga.chn(m.chapters.length)}?`))return;await api('/api/manga/delete',{title:m.title});dlRefresh()}

@@ -2,11 +2,14 @@
 Only what a site shows to everybody without an account. VK shows no lists of videos without signing in, so it is not here."""
 import html
 import json
+import math
 import os
 import re
 import time
 import urllib.parse
 import urllib.request
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yt_dlp
@@ -153,3 +156,103 @@ def videos(site, cid, q="", short=False):
     items = hit[2]
     long = [x for x in items if x["duration"] >= 1000]
     return {"name": hit[1], "items": items if short or site == "Telegram" or not long else long}
+
+
+# ---------------------------------------------------------------- the "YouTube" tab: search, channels, playlists
+_LEN = {"": "EgIQAQ%3D%3D", "short": "EgQQARgB", "mid": "EgQQARgD", "long": "EgQQARgC"}
+
+
+def _flat(url, n, lang="ru"):
+    o = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True, "playlistend": n, "socket_timeout": 15,
+         "extractor_args": {"youtube": {"lang": [lang]}}}
+    key = ("flat", url, n, lang)
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < 900:
+        return hit[1]
+    with yt_dlp.YoutubeDL(o) as y:
+        r = y.extract_info(url, download=False)
+        r["entries"] = [e for e in r.get("entries") or [] if e]
+    if len(_cache) > 60:
+        _cache.clear()
+    _cache[key] = (time.time(), r)
+    return r
+
+
+def _pic(e):
+    t = (e.get("thumbnails") or [{}])[-1].get("url") or ""
+    return "https:" + t if t.startswith("//") else t
+
+
+def _clip(e):
+    v = e.get("id") or ""
+    if len(v) != 11 or e.get("live_status") in ("is_live", "is_upcoming"):      # a broadcast has no end: nothing to save yet
+        return None
+    return {"url": "https://www.youtube.com/watch?v=" + v, "title": e.get("title") or "Видео", "duration": int(e.get("duration") or 0),
+            "thumb": f"https://i.ytimg.com/vi/{v}/mqdefault.jpg", "site": "YouTube", "channel": e.get("channel") or "", "cid": e.get("channel_id") or ""}
+
+
+def _missed(q, want, have):
+    """YouTube sometimes leaves the main channel out of its own list of channels: it is taken from the videos found by the same words."""
+    try:
+        vs = [x for x in map(_clip, _flat("https://www.youtube.com/results?search_query=" + urllib.parse.quote(q) + "&sp=" + _LEN[""], 40)["entries"]) if x and x["cid"]]
+    except Exception:
+        return []
+    n = Counter(x["cid"] for x in vs if x["cid"] not in have)
+    name = {x["cid"]: x["channel"] for x in vs}
+    ids = sorted((c for c in n if n[c] >= 4 or name[c].lower().replace(" ", "") == want), key=lambda c: -n[c])[:3]
+
+    def one(c):
+        out = {"id": c, "name": name[c], "handle": "", "thumb": "", "subs": 0}
+        try:
+            r = _flat("https://www.youtube.com/channel/" + c + "/videos", 1, "en")
+            pics = [t for t in r.get("thumbnails") or [] if t.get("width") and t["width"] == t.get("height")]
+            out.update(handle=r.get("uploader_id") or "", thumb=_pic({"thumbnails": pics}))
+            if out["handle"]:                      # the channel page does not tell the number of subscribers, the search does
+                es = _flat("https://www.youtube.com/results?search_query=" + urllib.parse.quote(out["handle"]) + "&sp=EgIQAg%3D%3D", 10, "en")["entries"]
+                out["subs"] = next((e.get("channel_follower_count") or 0 for e in es if e.get("id") == c), 0)
+        except Exception:
+            pass
+        return out
+    with ThreadPoolExecutor(3) as p:
+        return list(p.map(one, ids))
+
+
+def yt_search(q, kind="video", length="", n=40):
+    n = max(10, min(int(n), 400))
+    base = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(q) + "&sp="
+    if kind == "channel":                          # English page: with the Russian one yt-dlp misreads "646 тыс."
+        es = _flat(base + "EgIQAg%3D%3D", n, "en")["entries"]
+        items = [{"id": e["id"], "name": e.get("channel") or e.get("title") or "", "handle": e.get("uploader_id") or "", "thumb": _pic(e),
+                  "subs": e.get("channel_follower_count") or 0} for e in es if (e.get("id") or "").startswith("UC")]
+        want = q.lower().replace(" ", "")          # the official channel above its small namesakes
+        extra = _missed(q, want, {x["id"] for x in items})
+        rank = {x["id"]: i - 1.5 * math.log10(x["subs"] + 1) - 4 * (x["name"].lower().replace(" ", "") == want) for i, x in enumerate(items)}
+        items = extra + sorted(items, key=lambda x: rank[x["id"]])
+    else:
+        es = _flat(base + _LEN.get(length, _LEN[""]), n)["entries"]
+        items = [x for x in map(_clip, es) if x and x["duration"]]
+    return {"items": items, "more": len(es) >= n and n < 400}
+
+
+def yt_open(cid, tab="videos", q="", n=40):
+    """A channel (UC…, @name) by section, or a playlist (its id)."""
+    n = max(10, min(int(n), 400))
+    if re.fullmatch(r"(PL|UU|FL|OL|RD)[\w-]+", cid):
+        r = _flat("https://www.youtube.com/playlist?list=" + cid, n)
+        return {"name": r.get("title") or "Плейлист", "items": [x for x in map(_clip, r["entries"]) if x], "more": len(r["entries"]) >= n and n < 400}
+    if not re.fullmatch(r"UC[\w-]{22}|@[\w.\-%·]+|(?:c|user)/[^/?#]+", cid):
+        raise ValueError("Нужна ссылка на канал YouTube")
+    base = "https://www.youtube.com/" + ("channel/" + cid if cid.startswith("UC") else cid)
+    tab = tab if tab in ("videos", "shorts", "streams", "playlists") else "videos"
+    try:
+        r = _flat(base + ("/search?query=" + urllib.parse.quote(q) if q else "/" + tab), n)
+    except yt_dlp.utils.DownloadError as e:
+        if "does not have a" in str(e):
+            return {"name": "", "items": [], "more": False}
+        raise
+    name, es = r.get("channel") or r.get("title") or "", r["entries"]
+    if tab == "playlists" and not q:
+        items = [{"list": e["id"], "title": e.get("title") or "Плейлист", "thumb": _pic(e)} for e in es if e.get("id")]
+    else:
+        items = [x for x in map(_clip, es) if x]
+    return {"name": name, "id": r.get("channel_id") or cid, "items": items, "more": len(es) >= n and n < 400}

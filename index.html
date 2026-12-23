@@ -211,7 +211,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
     <button class="tab on" data-t="player">▶ Плеер</button>
     <button class="tab" data-t="fresh">🆕 Новинки</button>
     <button class="tab" data-t="chan">📺 Каналы</button>
-    <button class="tab adv" data-t="link">🔗 По ссылке</button>
+    <button class="tab" data-t="link">⬇ YouTube и ссылки</button>
     <button class="tab adv" data-t="jobs">⬇ Загрузки<span class="n" id="jobsN" style="display:none"></span></button>
   </div>
 
@@ -304,7 +304,8 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
 
   <!-- ============ LINK ============ -->
   <section id="t-link">
-    <div class="card">
+    <div class="card" id="ytBox"></div>
+    <div id="linkBox" style="display:none"><div class="card">
       <textarea id="url" rows="1" placeholder="Вставьте ссылку: YouTube, TikTok, Instagram, VK, сайт с аниме или сериалом…  (несколько ссылок — каждая с новой строки)"></textarea>
       <div class="opts">
         <div class="opt"><label>Что скачать</label>
@@ -324,7 +325,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
         <button class="pri" id="go">Найти</button>
       </div>
     </div>
-    <div id="result"></div>
+    <div id="result"></div></div>
   </section>
 
   <!-- ============ JOBS ============ -->
@@ -339,7 +340,7 @@ border-radius:10px;display:none;z-index:40;max-width:80vw}
 <div class="toast" id="toast"></div>
 
 <script src="/static/side.js?v=3"></script><script src="/static/reader.js?v=5"></script><script src="/static/manga.js?v=4"></script>
-<script src="/static/channels.js?v=1"></script>
+<script src="/static/channels.js?v=1"></script><script src="/static/yt.js?v=1"></script>
 <script>
 const $=s=>document.querySelector(s);
 // MangaLib covers want a referer (any page is fine) — send the app's own address; other sites get none
@@ -353,9 +354,13 @@ const isUrl=s=>/^https?:\/\//i.test(s.trim());
 
 /* ---------- tabs ---------- */
 Channels.init({el:$('#chBox'),play:x=>playRaw(x,0),toast:t=>toast(t)});
+Yt.init({el:$('#ytBox'),play:x=>playRaw(x,0),toast:t=>toast(t),said:(r,l)=>{if(!r||r.error)return toast('Не получилось: '+(r?r.error:'нет ответа'));
+    toast(l.length>1?`В загрузках: ${l.length} видео`:'Скачиваю: '+(l[0].title||''));poll()},
+  link:u=>{$('#linkBox').style.display=u===null?'none':'';if(u===null)stopSniff();if(u){$('#url').value=u;find()}}});
 function showTab(t){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
   document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id==='t-'+t));
   if(t==='chan'&&!$('#chBox').innerHTML)Channels.open(CAT);
+  if(t==='link'&&!$('#ytBox').innerHTML)Yt.open();
   if(t==='fresh'&&!F.loaded){F.loaded=true;fSetCat(CAT)}}
 function view(w){$('#pEmpty').style.display=w==='empty'?'':'none';$('#pMain').style.display=w==='video'?'':'none';
   $('#mMain').style.display=w==='manga'?'':'none';if(w!=='empty')$('#shelf').style.display='none'}
@@ -1074,7 +1079,7 @@ let ADULT=false,SIMPLE=true,NOCAM=true;
 async function toggleCam(){menu.classList.remove('open');await api('/api/settings',{no_cam:!NOCAM});await loadSettings();
   toast(NOCAM?'Экранки (записи из кинотеатра) больше не предлагаются':'Экранки снова показываются — после обычных копий')}
 async function toggleSimple(){menu.classList.remove('open');await api('/api/settings',{simple:!SIMPLE});await loadSettings();
-  toast(SIMPLE?'Простой режим: лишние кнопки скрыты':'Расширенный режим: видны ссылки, загрузки, выбор плеера и качества')}
+  toast(SIMPLE?'Простой режим: лишние кнопки скрыты':'Расширенный режим: видны загрузки, выбор плеера и качества')}
 async function restartApp(){await api('/api/restart',{});document.body.innerHTML='<div class="empty" style="padding:80px">Перезапускаю…</div>';
   for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,500));try{const s=await api('/api/settings');if('stale' in s&&!s.stale){location.reload();return}}catch(e){}}
   document.body.innerHTML='<div class="empty" style="padding:80px">Не получилось перезапустить. Откройте ярлык Video Downloader.</div>'}
