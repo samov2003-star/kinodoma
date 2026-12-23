@@ -1079,7 +1079,7 @@ def analyze(url):
                             "duration": en.get("duration")})
         return {"kind": "playlist", "title": info.get("title") or "Плейлист", "entries": entries,
                 "site": info.get("extractor_key", "")}
-    heights = sorted({f["height"] for f in info.get("formats") or []
+    heights = sorted({side(f) for f in info.get("formats") or []
                       if f.get("height") and f.get("vcodec") != "none"}, reverse=True)
     return {"kind": "video", "title": info.get("title"), "thumb": info.get("thumbnail"),
             "duration": info.get("duration"), "uploader": info.get("uploader") or info.get("channel"),
